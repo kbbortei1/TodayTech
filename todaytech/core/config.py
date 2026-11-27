@@ -47,6 +47,18 @@ class Settings(BaseSettings):
     openrouter_api_key: str = ""
     ollama_base_url: str = "http://localhost:11434"
 
+    # Model IDs. Providers retire models regularly, so these are overridable from .env;
+    # run `todaytech doctor` to confirm each one still answers.
+    gemini_model: str = "gemini-3.5-flash"
+    # Tried when the main Gemini model is overloaded or retired. Set to "" to disable.
+    gemini_fallback_model: str = "gemini-flash-lite-latest"
+    groq_model: str = "openai/gpt-oss-120b"
+    openrouter_model: str = "meta-llama/llama-3.3-70b-instruct:free"
+    ollama_model: str = "llama3.2"
+
+    # Parallel LLM calls during a scan (keep low on free tiers to avoid 429s).
+    llm_concurrency: int = Field(default=4, ge=1, le=32)
+
     # ── Reddit (optional) ────────────────────────────────────
     reddit_client_id: str = ""
     reddit_client_secret: str = ""
