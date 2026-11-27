@@ -29,6 +29,9 @@ let activeOpportunity = null;
 let currentDigestTimeframe = 'day';
 let latestDigestData = null;
 
+let lastStats = null;
+let scanPollTimer = null;
+
 document.addEventListener('DOMContentLoaded', () => {
   loadStats();
   loadOpportunities();
@@ -143,13 +146,75 @@ async function loadStats() {
     const res = await fetch('/api/stats');
     if (!res.ok) return;
     const data = await res.json();
-    
+    lastStats = data;
+
     document.getElementById('statTotal').textContent = data.total_opportunities || '0';
     document.getElementById('statClosing').textContent = data.closing_soon_count || '0';
     document.getElementById('statSaved').textContent = data.saved_count || '0';
     document.getElementById('statDrafting').textContent = data.drafting_count || '0';
+    renderFreshness(data);
+    if (data.scan_running && !scanPollTimer) pollScanStatus();
   } catch (err) {
     console.error('Failed to load stats', err);
+  }
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// Freshness: when was the data last collected, and can it be trusted?
+// ──────────────────────────────────────────────────────────────────────────
+
+function timeAgo(iso) {
+  if (!iso) return '';
+  const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (seconds < 90) return 'just now';
+  const minutes = seconds / 60;
+  if (minutes < 60) return `${Math.round(minutes)} min ago`;
+  const hours = minutes / 60;
+  if (hours < 36) return `${Math.round(hours)}h ago`;
+  return `${Math.round(hours / 24)}d ago`;
+}
+
+function renderFreshness(stats) {
+  const el = document.getElementById('freshnessLine');
+  if (!el) return;
+  if (stats.scan_running) {
+    el.className = 'freshness-line';
+    el.textContent = 'Scanning sources…';
+    return;
+  }
+  if (!stats.last_scan) {
+    el.className = 'freshness-line freshness-warn';
+    el.textContent = 'No scan yet — results appear after your first scan.';
+    return;
+  }
+  const age = (Date.now() - new Date(stats.last_scan).getTime()) / 3600000;
+  if (stats.last_scan_degraded) {
+    el.className = 'freshness-line freshness-warn';
+    el.textContent = `Last scan ${timeAgo(stats.last_scan)} was degraded: ${stats.last_scan_degraded}`;
+  } else {
+    el.className = age > 48 ? 'freshness-line freshness-warn' : 'freshness-line';
+    el.textContent = `Last scan ${timeAgo(stats.last_scan)}${age > 48 ? ' — consider rescanning' : ''}`;
+  }
+}
+
+function renderProvenance(opp) {
+  const parts = [];
+  if (opp.source_name) parts.push(`via ${escapeHtml(opp.source_name)}`);
+  if (opp.last_seen) parts.push(`seen ${timeAgo(opp.last_seen)}`);
+  const unverified = opp.details_extracted === false
+    ? '<span class="tag-unverified" title="Details could not be read automatically — check the listing">details unverified</span>'
+    : '';
+  if (!parts.length && !unverified) return '';
+  return `<p class="card-provenance">${parts.join(' · ')} ${unverified}</p>`;
+}
+
+function safeUrl(url) {
+  // Scraped links are untrusted: only allow http(s) targets.
+  try {
+    const parsed = new URL(url, window.location.origin);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : '#';
+  } catch (err) {
+    return '#';
   }
 }
 
@@ -181,10 +246,18 @@ async function loadOpportunities() {
     if (requestId !== opportunitiesRequestId) return;
 
     if (items.length === 0) {
+      // Distinguish "nothing scanned yet" from "filters too tight".
+      const filtered =
+        currentFilter !== 'all' || currentTimeframe !== 'all' || currentSearch || currentClosingOnly;
+      const [heading, hint] = filtered
+        ? ['No opportunities match', 'Try loosening your filters or horizon timeframe.']
+        : lastStats && !lastStats.last_scan
+          ? ['No listings yet', 'Click “Scan Sources” to collect current opportunities.']
+          : ['Nothing current on file', 'Listings on file have closed or gone stale. Run a scan to refresh.'];
       container.innerHTML = `
-        <div style="grid-column: 1 / -1; padding: 48px 24px; text-align: center; background: #fff; border-radius: 12px; border: 1px solid var(--border-subtle);">
-          <h3 style="font-family: var(--font-serif); font-size: 22px; margin-bottom: 8px;">No opportunities found</h3>
-          <p style="color: var(--text-muted); font-size: 14px;">Try loosening your filters or horizon timeframe.</p>
+        <div class="empty-state">
+          <h3>${heading}</h3>
+          <p>${hint}</p>
         </div>
       `;
       return;
@@ -212,9 +285,14 @@ async function loadPipeline() {
 function renderCard(opp) {
   const typeClass = `type-${opp.type.toLowerCase()}`;
   
-  let deadlineBadge = `<span class="tag-comfortable">${ICONS.calendar} ${opp.deadline || 'Open enrollment'}</span>`;
+  // No deadline means "we don't know", not "open enrollment".
+  let deadlineBadge = `<span class="tag-comfortable">${ICONS.calendar} Deadline not stated</span>`;
   if (opp.days_left !== null && opp.days_left !== undefined) {
-    if (opp.days_left <= 3) {
+    if (opp.days_left < 0 || opp.listing_status === 'expired') {
+      deadlineBadge = `<span class="tag-closed">${ICONS.calendar} Closed ${escapeHtml(opp.deadline)}</span>`;
+    } else if (opp.days_left === 0) {
+      deadlineBadge = `<span class="tag-urgent">${ICONS.calendar} Closes today</span>`;
+    } else if (opp.days_left <= 3) {
       deadlineBadge = `<span class="tag-urgent">${ICONS.calendar} ${opp.days_left}d left (${opp.deadline})</span>`;
     } else if (opp.days_left <= 7) {
       deadlineBadge = `<span class="tag-urgent" style="background:#FDF7ED; color:#C88A32; border-color:#F7E8CE;">${ICONS.calendar} ${opp.days_left}d left</span>`;
@@ -260,6 +338,7 @@ function renderCard(opp) {
       </div>
 
       <p class="card-reason">${escapeHtml(opp.fit_reason || 'Strong match for your profile')}</p>
+      ${renderProvenance(opp)}
 
       <div class="card-actions">
         <button class="btn btn-primary btn-sm" onclick="openAssistant('${opp.id}')">
@@ -433,7 +512,7 @@ async function openAssistant(id) {
       </div>
     `;
 
-    document.getElementById('applyExternalLink').href = data.application_url || '#';
+    document.getElementById('applyExternalLink').href = safeUrl(data.application_url || '#');
   } catch (err) {
     console.error('Failed to open assistant', err);
     content.innerHTML = `<p style="color: var(--accent-terracotta-text); padding: 24px;">Failed to load opportunity details.</p>`;
@@ -697,22 +776,72 @@ async function triggerScan() {
   const scanBtn = document.getElementById('scanBtn');
   const scanText = document.getElementById('scanBtnText');
   scanBtn.disabled = true;
-  scanText.textContent = 'Scanning...';
+  scanText.textContent = 'Starting…';
 
   try {
-    await fetch('/api/scan', { method: 'POST' });
-    showToast('Scan started in background. New matches will populate shortly.');
+    const res = await fetch('/api/scan', { method: 'POST' });
+    if (res.status === 409) {
+      showToast('A scan is already running — showing its progress.');
+    } else if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    } else {
+      showToast('Scan started. This can take a few minutes.');
+    }
+    pollScanStatus();
   } catch (err) {
     showToast('Failed to start scan.');
-  } finally {
-    setTimeout(() => {
-      scanBtn.disabled = false;
-      scanText.textContent = 'Scan Sources';
-      loadStats();
-      loadOpportunities();
-      loadPipeline();
-    }, 2500);
+    scanBtn.disabled = false;
+    scanText.textContent = 'Scan Sources';
   }
+}
+
+const SCAN_PHASES = {
+  starting: 'Starting…',
+  collecting: 'Collecting',
+  evaluating: 'Reading listings',
+  saving: 'Saving',
+};
+
+function pollScanStatus() {
+  const scanBtn = document.getElementById('scanBtn');
+  const scanText = document.getElementById('scanBtnText');
+  clearTimeout(scanPollTimer);
+
+  const tick = async () => {
+    let status;
+    try {
+      const res = await fetch('/api/scan/status');
+      status = await res.json();
+    } catch (err) {
+      scanPollTimer = setTimeout(tick, 4000); // server busy or restarting; keep trying
+      return;
+    }
+
+    if (status.running) {
+      scanBtn.disabled = true;
+      const label = SCAN_PHASES[status.phase] || 'Scanning';
+      scanText.textContent = status.total ? `${label} ${status.done}/${status.total}` : label;
+      scanPollTimer = setTimeout(tick, 2000);
+      return;
+    }
+
+    scanPollTimer = null;
+    scanBtn.disabled = false;
+    scanText.textContent = 'Scan Sources';
+    const result = status.result || {};
+    if (result.error) {
+      showToast(`Scan failed: ${result.error}`);
+    } else if (result.degraded) {
+      showToast(`Scan finished with problems: ${result.degraded_reason}`);
+    } else if (status.phase === 'done') {
+      showToast(`Scan complete: ${result.items_new ?? 0} new of ${result.items_found ?? 0} listings.`);
+    }
+    loadStats();
+    loadOpportunities();
+    loadPipeline();
+  };
+
+  tick();
 }
 
 // ──────────────────────────────────────────────────────────────────────────
