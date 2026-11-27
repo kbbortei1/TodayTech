@@ -36,18 +36,26 @@ log = structlog.get_logger()
 # ---------------------------------------------------------------------------
 
 
-def generate_queries(profile: UserProfile) -> list[str]:
+def _cycle_years(today: date | None = None) -> str:
+    """Years worth searching for: this year and the next application cycle."""
+    year = (today or date.today()).year
+    return f"{year} {year + 1}"
+
+
+def generate_queries(profile: UserProfile, *, today: date | None = None) -> list[str]:
     """Generate search queries from the user's profile."""
     queries: list[str] = []
     types = profile.opportunity_types
+    years = _cycle_years(today)
+    this_year = (today or date.today()).year
 
     for opp_type in types:
         if opp_type == "ambassador":
-            queries.extend(_ambassador_queries(profile))
+            queries.extend(_ambassador_queries(profile, years))
             continue
 
         # Base query
-        queries.append(f"{opp_type} {profile.field_of_study} 2025 2026")
+        queries.append(f"{opp_type} {profile.field_of_study} {years}")
 
         # Country-specific
         if profile.country:
@@ -58,7 +66,7 @@ def generate_queries(profile: UserProfile) -> list[str]:
 
     # Skill-based queries
     for skill in profile.skills[:5]:
-        queries.append(f"hackathon {skill} 2025 open")
+        queries.append(f"hackathon {skill} {this_year} open")
         queries.append(f"scholarship {skill} students")
 
     # Interest-based queries
@@ -75,12 +83,12 @@ def generate_queries(profile: UserProfile) -> list[str]:
     return queries
 
 
-def _ambassador_queries(profile: UserProfile) -> list[str]:
+def _ambassador_queries(profile: UserProfile, years: str) -> list[str]:
     """Queries for campus/student ambassador programs run by tech companies and communities."""
     queries = [
-        "tech campus ambassador program 2026 apply students",
-        "student ambassador program tech company university 2026",
-        "developer student community lead application 2026",
+        f"tech campus ambassador program {years} apply students",
+        f"student ambassador program tech company university {years}",
+        f"developer student community lead application {years}",
         f"campus ambassador {profile.field_of_study} students apply",
     ]
     if profile.country:
