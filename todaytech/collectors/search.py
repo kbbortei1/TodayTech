@@ -16,6 +16,21 @@ from todaytech.collectors import Collector, register_collector
 
 log = structlog.get_logger()
 
+# How each provider spells "only results from the last <window>".
+# "any" disables the filter (useful for evergreen pages like annual scholarships).
+_FRESHNESS = {
+    "day": {"tavily": "day", "brave": "pd", "google": "d1", "qdr": "qdr:d"},
+    "week": {"tavily": "week", "brave": "pw", "google": "w1", "qdr": "qdr:w"},
+    "month": {"tavily": "month", "brave": "pm", "google": "m1", "qdr": "qdr:m"},
+    "year": {"tavily": "year", "brave": "py", "google": "y1", "qdr": "qdr:y"},
+}
+
+
+def freshness_param(settings: object, provider: str) -> str | None:
+    """The provider-specific recency value for the configured window, or None for "any"."""
+    window = str(getattr(settings, "search_freshness", "month") or "month").lower()
+    return _FRESHNESS.get(window, {}).get(provider)
+
 
 # ---------------------------------------------------------------------------
 # Base search collector
@@ -62,6 +77,8 @@ class TavilyCollector(SearchCollector):
             "max_results": 10,
             "include_raw_content": False,
         }
+        if window := freshness_param(self.settings, "tavily"):
+            payload["time_range"] = window
         async with httpx.AsyncClient(timeout=30) as client:
             resp = await client.post(url, json=payload)
             resp.raise_for_status()
@@ -102,6 +119,8 @@ class BraveSearchCollector(SearchCollector):
             "X-Subscription-Token": self.settings.brave_search_api_key,
         }
         params: dict[str, str | int] = {"q": query, "count": 10}
+        if window := freshness_param(self.settings, "brave"):
+            params["freshness"] = window
 
         async with httpx.AsyncClient(timeout=30) as client:
             resp = await client.get(url, headers=headers, params=params)
@@ -143,6 +162,8 @@ class GoogleSearchCollector(SearchCollector):
             "q": query,
             "num": 10,
         }
+        if window := freshness_param(self.settings, "google"):
+            params["dateRestrict"] = window
 
         async with httpx.AsyncClient(timeout=30) as client:
             resp = await client.get(url, params=params)
@@ -182,7 +203,9 @@ class SerperCollector(SearchCollector):
             "X-API-KEY": self.settings.serper_api_key,
             "Content-Type": "application/json",
         }
-        payload = {"q": query, "num": 10}
+        payload: dict[str, str | int] = {"q": query, "num": 10}
+        if window := freshness_param(self.settings, "qdr"):
+            payload["tbs"] = window
 
         async with httpx.AsyncClient(timeout=30) as client:
             resp = await client.post(url, headers=headers, json=payload)
@@ -224,6 +247,8 @@ class SerpAPICollector(SearchCollector):
             "engine": "google",
             "num": 10,
         }
+        if window := freshness_param(self.settings, "qdr"):
+            params["tbs"] = window
 
         async with httpx.AsyncClient(timeout=30) as client:
             resp = await client.get(url, params=params)

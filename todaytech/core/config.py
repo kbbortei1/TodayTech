@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     google_search_cx: str = ""
     serper_api_key: str = ""
     serpapi_api_key: str = ""
+    # Only fetch search results published within this window: day, week, month, year, any.
+    # Found items stay in the database, so a short window still builds up a full radar.
+    search_freshness: str = "month"
 
     # ── LLM providers (at least one required) ─────────────────
     gemini_api_key: str = ""
