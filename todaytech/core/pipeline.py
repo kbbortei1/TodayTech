@@ -5,9 +5,11 @@ This is the central orchestrator that runs a full scan cycle.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
-from datetime import date, datetime, timedelta
+from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib.parse import urlparse, urlunparse
 
@@ -20,13 +22,16 @@ from todaytech.core.database import (
     ScanRow,
     get_last_scan,
     get_session,
+    refresh_lifecycle,
     upsert_opportunity,
 )
-from todaytech.core.eligibility import check_eligibility
+from todaytech.core.dates import parse_date
+from todaytech.core.eligibility import check_eligibility, rule_check
 from todaytech.core.llm import LLMClient, create_llm_client_from_settings
 from todaytech.core.models import EligibilityVerdict, Opportunity, OpportunityType, UserProfile
 from todaytech.core.scam_filter import check_scam
 from todaytech.core.scoring import compute_fit_score
+from todaytech.core.sources import source_queries
 
 log = structlog.get_logger()
 
@@ -150,6 +155,8 @@ def is_duplicate(
 
 _EXTRACT_PROMPT = """Extract structured opportunity data from this raw text.
 
+TODAY'S DATE: {today}
+
 RAW TEXT:
 {raw_text}
 
@@ -172,45 +179,92 @@ Return JSON with these fields (use null for unknown):
   "field_required": "string or empty",
   "reward": "string describing prizes/benefits",
   "application_url": "string",
+  "expired": true or false,
   "confidence": 0.0 to 1.0
 }}
 
 RULES:
 - Use type "ambassador" for campus/student ambassador, student champion, community lead, or
   student developer advocate programs where students represent an organization on campus.
-- Never invent deadlines. If unsure, use null.
+- Never invent deadlines. If unsure, use null. Resolve relative dates ("closes this Friday")
+  against TODAY'S DATE only when the text makes the reference date clear.
+- expired: true if the deadline is before TODAY'S DATE, or the text is clearly about a past
+  edition/cycle (e.g. a 2024 cohort with no newer dates). Otherwise false.
 - Extract actual data from the text; do not hallucinate.
 - confidence: 0.9+ if clearly an opportunity, 0.5-0.9 if uncertain, <0.5 if probably not an opportunity.
 """
+
+_RAW_TEXT_LIMIT = 3000
+
+# Fields the LLM may fill. Values a collector already supplied are kept: a platform API's
+# organizer or deadline is more trustworthy than a model's reading of a snippet.
+_EXTRACTABLE_FIELDS = (
+    "type",
+    "organizer",
+    "deadline",
+    "start_date",
+    "location",
+    "mode",
+    "cost",
+    "eligibility_text",
+    "countries_allowed",
+    "level_required",
+    "field_required",
+    "reward",
+    "application_url",
+    "confidence",
+)
+
+
+def _is_empty(value: Any) -> bool:
+    return value is None or value == "" or value == [] or value == "other"
 
 
 async def extract_opportunity(
     item: dict[str, Any],
     llm: LLMClient,
-) -> dict[str, Any]:
-    """Use LLM to extract structured fields from raw opportunity data."""
+    *,
+    today: date | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """Use the LLM to fill in fields the collector couldn't supply.
+
+    Returns ``(merged_item, extraction_succeeded)``.  On failure the item comes back
+    unchanged and the caller must not treat its empty fields as "no restrictions".
+    """
+    today = today or date.today()
+    item = dict(item)
+    # Normalise a platform-supplied deadline first; if it can't be parsed, let the LLM try.
+    for key in ("deadline", "start_date"):
+        parsed = parse_date(item.get(key))
+        item[key] = parsed.isoformat() if parsed else None
+
     try:
         data = await llm.generate_json(
             _EXTRACT_PROMPT.format(
-                raw_text=item.get("raw_text", "")[:1000],
-                title=item.get("title", ""),
-                source_url=item.get("source_url", ""),
+                today=today.isoformat(),
+                raw_text=(item.get("raw_text") or "")[:_RAW_TEXT_LIMIT],
+                title=item.get("title") or "",
+                source_url=item.get("source_url") or "",
             ),
             system="You are a data extraction engine for student opportunities.",
         )
-
-        # Merge LLM extraction with original data
-        merged = {**item, **{k: v for k, v in data.items() if v is not None and v != ""}}
-
-        # Ensure source_url is preserved
-        if not merged.get("source_url"):
-            merged["source_url"] = item.get("source_url", "")
-
-        return merged
-
     except Exception as exc:
-        log.warning("extraction.failed", title=item.get("title"), error=str(exc))
-        return item
+        log.warning("extraction.failed", title=item.get("title"), error=str(exc)[:300])
+        return item, False
+
+    merged = dict(item)
+    for key in _EXTRACTABLE_FIELDS:
+        value = data.get(key)
+        if _is_empty(value):
+            continue
+        if _is_empty(merged.get(key)):
+            merged[key] = value
+    # Search/RSS titles are page titles ("Apply now: X | Site"); a structured source's
+    # title is already clean, so only replace titles for items without a known type.
+    if not item.get("type") and isinstance(data.get("title"), str) and data["title"].strip():
+        merged["title"] = data["title"].strip()
+    merged["expired"] = data.get("expired") is True
+    return merged, True
 
 
 # ---------------------------------------------------------------------------
@@ -218,17 +272,24 @@ async def extract_opportunity(
 # ---------------------------------------------------------------------------
 
 
+ProgressCallback = Callable[[str, int, int], None]
+"""Called as ``progress(phase, done, total)``; phases: collecting, evaluating, saving."""
+
+
 async def run_scan(
     *,
     force: bool = False,
     cache_hours: int = 3,
+    progress: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     """Run a full opportunity scan.
 
-    Returns a summary dict with counts and any errors.
+    Returns a summary dict with counts, errors, and — when most LLM calls failed —
+    ``degraded: True`` plus a human-readable ``degraded_reason``.
     """
     settings = get_settings()
-    settings.validate_runtime()
+    # Collecting needs search + LLM keys, never Telegram (that's only for delivery).
+    settings.validate_runtime(require_telegram=False)
     profile = load_profile(settings.profile_path)
     if profile is None:
         return {"error": "Profile not found. Run `todaytech init` first."}
@@ -237,8 +298,8 @@ async def run_scan(
     if not force:
         async with get_session() as session:
             last_scan = await get_last_scan(session)
-            if last_scan and last_scan.started_at:
-                age = datetime.utcnow() - last_scan.started_at
+            if last_scan and last_scan.started_at and last_scan.finished_at:
+                age = _utcnow() - last_scan.started_at
                 if age < timedelta(hours=cache_hours):
                     log.info("scan.cached", age_minutes=int(age.total_seconds() / 60))
                     return {
@@ -248,100 +309,133 @@ async def run_scan(
                     }
 
     llm = create_llm_client_from_settings(settings)
-    queries = generate_queries(profile)
-    log.info("scan.starting", query_count=len(queries))
+    today = date.today()
+    # Profile-derived queries first, then sources.yaml / pack queries; drop repeats.
+    queries = list(
+        dict.fromkeys(
+            generate_queries(profile, today=today) + source_queries(settings, profile, today=today)
+        )
+    )
+    log.info("scan.starting", query_count=len(queries), llm=llm.providers)
 
     # Record scan start
     async with get_session() as session:
-        scan = ScanRow(started_at=datetime.utcnow())
+        scan = ScanRow(started_at=_utcnow())
         session.add(scan)
         await session.commit()
         scan_id = scan.id
 
-    # Collect from all sources
-    collectors = get_all_collectors(settings)
-    all_raw: list[dict[str, Any]] = []
     errors: list[str] = []
     source_names: list[str] = []
-
-    for collector in collectors:
-        try:
-            items = await collector.safe_collect(queries)
-            all_raw.extend(items)
-            source_names.append(collector.name)
-        except Exception as exc:
-            errors.append(f"{collector.name}: {exc}")
-
-    log.info("scan.collected", total_raw=len(all_raw), sources=len(source_names))
-
-    # Deduplicate
-    seen: dict[str, dict[str, Any]] = {}
+    collectors: list[Any] = []
     unique_items: list[dict[str, Any]] = []
-    for item in all_raw:
-        if not is_duplicate(item, seen):
-            ext_id = generate_external_id(item)
-            seen[ext_id] = item
-            item["external_id"] = ext_id
-            unique_items.append(item)
-
-    log.info("scan.deduped", unique=len(unique_items), removed=len(all_raw) - len(unique_items))
-
-    # Extract, score, and store
     new_count = 0
-    for item in unique_items:
-        try:
-            # LLM extraction
-            extracted = await extract_opportunity(item, llm)
+    extraction_failed = 0
+    degraded_reason = ""
 
-            # Build Opportunity model for scoring
-            opp = _dict_to_opportunity(extracted)
+    try:
+        # Collect from all sources
+        collectors = get_all_collectors(settings)
+        query_plan = assign_search_queries(collectors, queries)
+        all_raw: list[dict[str, Any]] = []
+        report = progress or (lambda phase, done, total: None)
+        for index, collector in enumerate(collectors):
+            report("collecting", index, len(collectors))
+            try:
+                items = await collector.safe_collect(query_plan.get(collector.name, queries))
+                all_raw.extend(items)
+                source_names.append(collector.name)
+            except Exception as exc:
+                errors.append(f"{collector.name}: {exc}")
 
-            # Scam check
-            is_scam, scam_reason = check_scam(opp)
-            opp.is_scam = is_scam
-            opp.scam_reason = scam_reason
+        log.info("scan.collected", total_raw=len(all_raw), sources=len(source_names))
 
-            # Eligibility check
-            verdict, reason = await check_eligibility(opp, profile, llm)
-            opp.eligibility_verdict = verdict
-            opp.eligibility_reason = reason
+        # Deduplicate
+        seen: dict[str, dict[str, Any]] = {}
+        for item in all_raw:
+            if not is_duplicate(item, seen):
+                ext_id = generate_external_id(item)
+                seen[ext_id] = item
+                item["external_id"] = ext_id
+                unique_items.append(item)
 
-            # Skip scoring for ineligible
-            if verdict != EligibilityVerdict.NOT_ELIGIBLE:
-                opp.fit_score, opp.fit_reason = await compute_fit_score(
-                    opp,
-                    profile,
-                    llm,
-                    use_llm_relevance=False,  # heuristic for speed
-                )
+        log.info("scan.deduped", unique=len(unique_items), removed=len(all_raw) - len(unique_items))
 
-            # Store
-            async with get_session() as session:
-                row_data = _opportunity_to_row_dict(opp, extracted.get("external_id", ""))
-                _, is_new = await upsert_opportunity(session, row_data)
-                await session.commit()
-                if is_new:
-                    new_count += 1
+        # LLM work runs in parallel (bounded); database writes stay sequential so SQLite
+        # never sees concurrent writers.
+        semaphore = asyncio.Semaphore(max(1, int(getattr(settings, "llm_concurrency", 4))))
 
-        except Exception as exc:
-            log.warning("scan.item_failed", title=item.get("title"), error=str(exc))
-            errors.append(f"Item '{item.get('title', 'unknown')}': {exc}")
+        evaluated = 0
+        report("evaluating", 0, len(unique_items))
 
-    # Update scan record
-    async with get_session() as session:
-        scan_row = await session.get(ScanRow, scan_id)
-        if scan_row:
-            scan_row.finished_at = datetime.utcnow()
-            scan_row.sources_used = json.dumps(source_names)
-            scan_row.items_found = len(unique_items)
-            scan_row.items_new = new_count
-            scan_row.errors = json.dumps(errors[:20])
+        async def _evaluate(item: dict[str, Any]) -> tuple[dict[str, Any] | None, bool, str]:
+            nonlocal evaluated
+            async with semaphore:
+                try:
+                    opp, extracted_ok, ext_id = await _evaluate_item(item, profile, llm, today)
+                    row = _opportunity_to_row_dict(opp, ext_id)
+                    row["extraction_ok"] = extracted_ok
+                    return row, extracted_ok, ""
+                except Exception as exc:
+                    log.warning("scan.item_failed", title=item.get("title"), error=str(exc))
+                    return None, False, f"Item '{item.get('title', 'unknown')}': {exc}"
+                finally:
+                    evaluated += 1
+                    report("evaluating", evaluated, len(unique_items))
+
+        results = await asyncio.gather(*(_evaluate(item) for item in unique_items))
+
+        report("saving", 0, len(results))
+        for row_data, extracted_ok, error in results:
+            if not extracted_ok:
+                extraction_failed += 1
+            if error:
+                errors.append(error)
+            if row_data is None:
+                continue
+            try:
+                async with get_session() as session:
+                    _, is_new = await upsert_opportunity(session, row_data)
+                    await session.commit()
+                    if is_new:
+                        new_count += 1
+            except Exception as exc:
+                errors.append(f"Store '{row_data.get('title', 'unknown')}': {exc}")
+
+        # Expire passed deadlines and age out listings no scan has seen in a while.
+        async with get_session() as session:
+            await refresh_lifecycle(session)
             await session.commit()
+
+        degraded_reason = _degraded_reason(llm, extraction_failed, len(unique_items))
+        if degraded_reason:
+            log.error("scan.degraded", reason=degraded_reason)
+            errors.insert(0, f"DEGRADED: {degraded_reason}")
+
+    except Exception as exc:
+        log.error("scan.crashed", error=str(exc))
+        errors.insert(0, f"Scan crashed: {exc}")
+        raise
+    finally:
+        # Always close the scan record, so a crash never leaves a scan "running" forever.
+        async with get_session() as session:
+            scan_row = await session.get(ScanRow, scan_id)
+            if scan_row:
+                scan_row.finished_at = _utcnow()
+                scan_row.sources_used = json.dumps(source_names)
+                scan_row.items_found = len(unique_items)
+                scan_row.items_new = new_count
+                scan_row.errors = json.dumps(errors[:20])
+                await session.commit()
 
     summary = {
         "scan_id": scan_id,
         "items_found": len(unique_items),
         "items_new": new_count,
+        "extraction_failed": extraction_failed,
+        "degraded": bool(degraded_reason),
+        "degraded_reason": degraded_reason,
+        "llm_disabled": dict(llm.stats.disabled),
         "sources": source_names,
         "errors": errors,
         "unhealthy_sources": [c.name for c in collectors if not c.health.is_healthy],
@@ -350,59 +444,158 @@ async def run_scan(
     return summary
 
 
+def assign_search_queries(collectors: list[Any], queries: list[str]) -> dict[str, list[str]]:
+    """Split queries round-robin across the configured search APIs.
+
+    The search providers largely index the same web, so sending every query to every
+    provider multiplies paid calls (40 queries × 3 providers = 120) for mostly
+    duplicate results.  Each query goes to one provider; non-search collectors
+    are not listed and keep receiving the full list.
+    """
+    from todaytech.collectors.search import SearchCollector
+
+    search = [c for c in collectors if isinstance(c, SearchCollector)]
+    plan: dict[str, list[str]] = {c.name: [] for c in search}
+    for i, query in enumerate(queries):
+        if search:
+            plan[search[i % len(search)].name].append(query)
+    return plan
+
+
+async def _evaluate_item(
+    item: dict[str, Any],
+    profile: UserProfile,
+    llm: LLMClient,
+    today: date,
+) -> tuple[Opportunity, bool, str]:
+    """Extract, scam-check, eligibility-check and score one raw item."""
+    extracted, extracted_ok = await extract_opportunity(item, llm, today=today)
+    opp = _dict_to_opportunity(extracted)
+
+    opp.is_scam, opp.scam_reason = check_scam(opp)
+
+    if not extracted_ok:
+        # Empty fields here mean "unknown", not "no restrictions" — never call it Eligible.
+        verdict, reason = _rule_verdict_without_llm(opp, profile)
+    elif extracted.get("expired") and not opp.deadline:
+        verdict, reason = (
+            EligibilityVerdict.NOT_ELIGIBLE,
+            "Listing appears to be for a past cycle (no current deadline found)",
+        )
+    else:
+        verdict, reason = await check_eligibility(opp, profile, llm)
+    opp.eligibility_verdict = verdict
+    opp.eligibility_reason = reason
+
+    if verdict != EligibilityVerdict.NOT_ELIGIBLE:
+        opp.fit_score, opp.fit_reason = await compute_fit_score(
+            opp,
+            profile,
+            llm,
+            use_llm_relevance=False,  # heuristic for speed
+        )
+
+    return opp, extracted_ok, extracted.get("external_id", "")
+
+
+def _rule_verdict_without_llm(
+    opp: Opportunity, profile: UserProfile
+) -> tuple[EligibilityVerdict, str]:
+    verdict, reason = rule_check(opp, profile)
+    if verdict == EligibilityVerdict.NOT_ELIGIBLE:
+        return verdict, reason
+    return (
+        EligibilityVerdict.CHECK,
+        "Details couldn't be extracted from this listing — check the page directly",
+    )
+
+
+def _degraded_reason(llm: LLMClient, extraction_failed: int, total: int) -> str:
+    """Explain why this scan's data can't be trusted, or return '' if it can."""
+    if total == 0:
+        return ""
+    stats = llm.stats
+    dead = ", ".join(f"{name}: {why}" for name, why in stats.disabled.items())
+    configured = {name for name, _ in llm.providers}
+    if configured and configured <= set(stats.disabled):
+        return f"Every LLM provider is unavailable ({dead}). Run `todaytech doctor`."
+    if extraction_failed / total >= 0.5:
+        msg = f"AI extraction failed for {extraction_failed} of {total} listings"
+        return f"{msg} ({dead})." if dead else f"{msg}."
+    return ""
+
+
+def _utcnow() -> datetime:
+    """Naive UTC timestamp, matching how the existing scan rows are stored."""
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
 
 def _parse_date(val: Any) -> date | None:
-    """Try to parse a date from various formats."""
-    if val is None:
-        return None
-    if isinstance(val, date):
-        return val
-    if isinstance(val, datetime):
-        return val.date()
-    if isinstance(val, str):
-        for fmt in ("%Y-%m-%d", "%Y-%m-%dT%H:%M:%S", "%B %d, %Y", "%d/%m/%Y"):
-            try:
-                return datetime.strptime(val.strip(), fmt).date()
-            except ValueError:
-                continue
-    return None
+    """Kept for backwards compatibility; see :func:`todaytech.core.dates.parse_date`."""
+    return parse_date(val)
+
+
+def _text(value: Any) -> str:
+    """Coerce a scraped value to a string: sources often send null for empty fields."""
+    if value is None:
+        return ""
+    if isinstance(value, list):
+        return ", ".join(str(v) for v in value if v is not None)
+    return str(value).strip()
+
+
+def _number(value: Any, default: float) -> float:
+    try:
+        return float(value) if value not in (None, "") else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _countries(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [c.strip() for c in value.split(",") if c.strip()]
+    if isinstance(value, list):
+        return [str(c).strip() for c in value if c is not None and str(c).strip()]
+    return []
 
 
 def _dict_to_opportunity(data: dict[str, Any]) -> Opportunity:
     """Convert a raw dict to an Opportunity model."""
     opp_type = OpportunityType.OTHER
-    type_str = str(data.get("type", "other")).lower()
+    type_str = _text(data.get("type")).lower() or "other"
     for t in OpportunityType:
         if t.value == type_str:
             opp_type = t
             break
+    title = _text(data.get("title")) or "Unknown"
     # LLM fallback or extraction failure: ambassador programs are unambiguous from the title
-    if opp_type == OpportunityType.OTHER and "ambassador" in str(data.get("title", "")).lower():
+    if opp_type == OpportunityType.OTHER and "ambassador" in title.lower():
         opp_type = OpportunityType.AMBASSADOR
 
     return Opportunity(
-        title=data.get("title", "Unknown"),
+        title=title,
         type=opp_type,
-        organizer=data.get("organizer", ""),
-        deadline=_parse_date(data.get("deadline")),
-        start_date=_parse_date(data.get("start_date")),
-        location=data.get("location", ""),
-        mode=data.get("mode", ""),
-        cost=float(data.get("cost", 0) or 0),
-        eligibility_text=data.get("eligibility_text", ""),
-        countries_allowed=data.get("countries_allowed", []) or [],
-        level_required=data.get("level_required", ""),
-        field_required=data.get("field_required", ""),
-        reward=data.get("reward", ""),
-        application_url=data.get("application_url", ""),
-        source_url=data.get("source_url", ""),
-        confidence=float(data.get("confidence", 0.5) or 0.5),
-        source_name=data.get("source_name", ""),
-        raw_text=data.get("raw_text", ""),
+        organizer=_text(data.get("organizer")),
+        deadline=parse_date(data.get("deadline")),
+        start_date=parse_date(data.get("start_date")),
+        location=_text(data.get("location")),
+        mode=_text(data.get("mode")),
+        cost=_number(data.get("cost"), 0.0),
+        eligibility_text=_text(data.get("eligibility_text")),
+        countries_allowed=_countries(data.get("countries_allowed")),
+        level_required=_text(data.get("level_required")),
+        field_required=_text(data.get("field_required")),
+        reward=_text(data.get("reward")),
+        application_url=_text(data.get("application_url")),
+        source_url=_text(data.get("source_url")),
+        confidence=min(max(_number(data.get("confidence"), 0.5), 0.0), 1.0),
+        source_name=_text(data.get("source_name")),
+        raw_text=_text(data.get("raw_text")),
     )
 
 

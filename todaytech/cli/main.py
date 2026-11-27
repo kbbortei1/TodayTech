@@ -182,6 +182,12 @@ def scan(force: bool, notify: bool) -> None:
         if "error" in result:
             console.print(f"[red]❌ {result['error']}[/red]")
             return
+        if result.get("degraded"):
+            console.print(
+                f"[bold red]⚠️  Scan degraded:[/bold red] {result['degraded_reason']}\n"
+                "   Listings were saved, but deadlines and eligibility are missing for most "
+                "of them.\n   Run [bold]todaytech doctor[/bold] to see which provider is failing.\n"
+            )
 
         async with get_session() as session:
             opportunities = await get_opportunities(session, limit=50)
