@@ -5,7 +5,8 @@ Provides REST APIs and serves the editorial web interface.
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+import json
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,6 @@ from todaytech.core.database import (
     get_session,
     init_db,
     set_user_state,
-    upsert_opportunity,
 )
 from todaytech.core.pipeline import run_scan
 
@@ -54,154 +54,6 @@ class ProfileUpdateRequest(BaseModel):
     skills: list[str] | None = None
     interests: list[str] | None = None
     opportunity_types: list[str] | None = None
-
-
-async def _seed_demo_if_empty(session) -> None:
-    """Seed initial opportunities if the database is fresh so the UI looks stunning immediately."""
-    stmt = select(OpportunityRow).limit(1)
-    res = await session.execute(stmt)
-    if res.scalar_one_or_none() is not None:
-        return
-
-    today = date.today()
-    demo_items: list[dict[str, Any]] = [
-        {
-            "external_id": "c8f1e29a1b2c3d4e",
-            "title": "Google Summer of Code 2027 Mentee Program",
-            "type": "fellowship",
-            "organizer": "Google Open Source",
-            "deadline": today + timedelta(days=45),
-            "mode": "online",
-            "location": "Global / Remote",
-            "cost": 0.0,
-            "reward": "$3,000 - $6,000 stipend + 1-on-1 industry mentorship",
-            "eligibility_text": "Open to post-secondary students and beginners to open source worldwide aged 18+.",
-            "countries_allowed": '["all"]',
-            "level_required": "undergraduate",
-            "field_required": "Computer Science / STEM",
-            "fit_score": 96,
-            "fit_reason": "Direct match for Python skills and open source background; high stipend",
-            "eligibility_verdict": "Eligible",
-            "eligibility_reason": "Meets 18+ student requirement; remote participation fully supported",
-            "application_url": "https://summerofcode.withgoogle.com",
-            "source_url": "https://summerofcode.withgoogle.com",
-            "source_name": "Google Open Source",
-        },
-        {
-            "external_id": "7a49d10e9f8e7d6c",
-            "title": "ETHGlobal AI & Web3 Autonomous Hackathon",
-            "type": "hackathon",
-            "organizer": "ETHGlobal",
-            "deadline": today + timedelta(days=4),
-            "mode": "online",
-            "location": "Online / Virtual",
-            "cost": 0.0,
-            "reward": "$50,000 in bounties, grants, and pool prizes",
-            "eligibility_text": "Open to developers, designers, and students worldwide. Teams of 1-5 allowed.",
-            "countries_allowed": '["all"]',
-            "level_required": "all",
-            "field_required": "Software Engineering",
-            "fit_score": 91,
-            "fit_reason": "Excellent hackathon fit; high prize pool; feasible 48-hour build timeline",
-            "eligibility_verdict": "Eligible",
-            "eligibility_reason": "Global online participation with no prerequisite credentials",
-            "application_url": "https://ethglobal.com",
-            "source_url": "https://ethglobal.com",
-            "source_name": "Devpost / ETHGlobal",
-        },
-        {
-            "external_id": "3f8a02bd5e6f7a8b",
-            "title": "Mozilla Technology Fund: Open Source AI Grant",
-            "type": "grant",
-            "organizer": "Mozilla Foundation",
-            "deadline": today + timedelta(days=6),
-            "mode": "online",
-            "location": "Worldwide",
-            "cost": 0.0,
-            "reward": "$25,000 - $50,000 non-dilutive grant funding",
-            "eligibility_text": "Open-source AI tools, transparent models, student researchers, and public good builders.",
-            "countries_allowed": '["all"]',
-            "level_required": "undergraduate",
-            "field_required": "Artificial Intelligence",
-            "fit_score": 86,
-            "fit_reason": "High grant value aligned with open-source ethical AI interests",
-            "eligibility_verdict": "Eligible",
-            "eligibility_reason": "Worldwide applicants eligible with zero application fee",
-            "application_url": "https://foundation.mozilla.org/awards/technology-fund/",
-            "source_url": "https://foundation.mozilla.org",
-            "source_name": "Mozilla Grants",
-        },
-        {
-            "external_id": "119cb4524a3b2c1d",
-            "title": "Mastercard Foundation Scholars Program",
-            "type": "scholarship",
-            "organizer": "Mastercard Foundation",
-            "deadline": today + timedelta(days=60),
-            "mode": "in-person",
-            "location": "Partner Universities (Africa, UK, US, Canada)",
-            "cost": 0.0,
-            "reward": "100% full tuition, living stipend, travel, laptop, and leadership coaching",
-            "eligibility_text": "African youth with academic talent, leadership potential, facing financial barriers.",
-            "countries_allowed": '["Ghana", "Nigeria", "Kenya", "South Africa", "Uganda", "Rwanda"]',
-            "level_required": "undergraduate",
-            "field_required": "Any",
-            "fit_score": 89,
-            "fit_reason": "Fully funded comprehensive package; high benefit for early career development",
-            "eligibility_verdict": "Eligible",
-            "eligibility_reason": "Targeted at youth in your region with strong leadership drive",
-            "application_url": "https://mastercardfdn.org/all/scholars/",
-            "source_url": "https://mastercardfdn.org",
-            "source_name": "Mastercard Foundation",
-        },
-        {
-            "external_id": "55d31ca98b7c6d5e",
-            "title": "Outreachy Remote Software Internship",
-            "type": "internship",
-            "organizer": "Outreachy / Software Freedom Conservancy",
-            "deadline": today + timedelta(days=75),
-            "mode": "online",
-            "location": "Fully Remote",
-            "cost": 0.0,
-            "reward": "$7,000 USD stipend + dedicated 3-month engineering mentor",
-            "eligibility_text": "Open to underrepresented groups in tech globally. Must be able to commit 30 hrs/week.",
-            "countries_allowed": '["all"]',
-            "level_required": "undergraduate",
-            "field_required": "Software Development",
-            "fit_score": 88,
-            "fit_reason": "Paid remote internship with experienced open-source mentor",
-            "eligibility_verdict": "Eligible",
-            "eligibility_reason": "Remote eligible, students and self-taught developers encouraged",
-            "application_url": "https://www.outreachy.org",
-            "source_url": "https://www.outreachy.org",
-            "source_name": "Outreachy",
-        },
-        {
-            "external_id": "d41c7b2e9a0f5c63",
-            "title": "GitHub Campus Experts Student Ambassador Program",
-            "type": "ambassador",
-            "organizer": "GitHub Education",
-            "deadline": None,
-            "mode": "hybrid",
-            "location": "Your campus / Global",
-            "cost": 0.0,
-            "reward": "Community leadership training, event support, and access to the GitHub Education network",
-            "eligibility_text": "Students aged 18+ enrolled at a higher-education institution, with a verified GitHub Student Developer Pack.",
-            "countries_allowed": '["all"]',
-            "level_required": "undergraduate",
-            "field_required": "Computer Science / STEM",
-            "fit_score": 85,
-            "fit_reason": "Campus tech leadership role that builds community and public speaking experience",
-            "eligibility_verdict": "Likely",
-            "eligibility_reason": "Open to university students worldwide; requires an active campus community plan",
-            "application_url": "https://education.github.com/experts",
-            "source_url": "https://education.github.com/experts",
-            "source_name": "GitHub Education",
-        },
-    ]
-
-    for item in demo_items:
-        await upsert_opportunity(session, item)
-    await session.commit()
 
 
 def create_app() -> FastAPI:
@@ -229,8 +81,6 @@ def create_app() -> FastAPI:
     async def on_startup() -> None:
         settings = get_settings()
         await init_db(settings.database_url)
-        async with get_session() as session:
-            await _seed_demo_if_empty(session)
 
     @app.get("/", response_class=HTMLResponse)
     async def get_index() -> HTMLResponse:
@@ -243,7 +93,7 @@ def create_app() -> FastAPI:
     async def get_stats() -> dict[str, Any]:
         today = date.today()
         async with get_session() as session:
-            opps = await get_opportunities(session, limit=200)
+            opps = [o for o in await get_opportunities(session, limit=None) if not o.is_scam]
             saved = await session.execute(
                 select(UserStateRow).where(UserStateRow.status == "saved")
             )
@@ -254,7 +104,7 @@ def create_app() -> FastAPI:
             )
             drafting_count = len(drafting.scalars().all())
 
-            last_scan = await get_last_scan(session)
+            last_scan = await get_last_scan(session, finished_only=True)
 
         closing_soon_count = sum(
             1
@@ -267,9 +117,9 @@ def create_app() -> FastAPI:
             "closing_soon_count": closing_soon_count,
             "saved_count": saved_count,
             "drafting_count": drafting_count,
-            "last_scan": last_scan.finished_at.isoformat()
-            if last_scan and last_scan.finished_at
-            else None,
+            "last_scan": _iso(last_scan.finished_at) if last_scan else None,
+            "last_scan_degraded": _scan_degraded_reason(last_scan),
+            "scan_running": scan_state["running"],
         }
 
     @app.get("/api/opportunities")
@@ -287,7 +137,7 @@ def create_app() -> FastAPI:
         terms = query.lower().split() if query else []
         async with get_session() as session:
             opps = await get_opportunities(
-                session, type_filter=type, min_score=min_score, limit=None
+                session, type_filter=type, min_score=min_score, limit=None, include_inactive=True
             )
 
             user_states_stmt = select(UserStateRow)
@@ -300,6 +150,11 @@ def create_app() -> FastAPI:
                 continue
 
             opp_status = user_states.get(opp.external_id, "radar")
+
+            # The radar is for listings you can still act on; saved items stay visible
+            # in the pipeline after they close so you can see what happened.
+            if status == "radar" and opp.status != "active":
+                continue
 
             # Status filter
             if (
@@ -325,18 +180,10 @@ def create_app() -> FastAPI:
                 ):
                     continue
 
-            # Timeframe filter (day, week, month)
-            if timeframe == "day":
-                # Closing in next 3 days or top match
-                if opp.deadline and (opp.deadline - today).days > 3 and opp.deadline >= today:
-                    continue
-            elif timeframe == "week":
-                # Closing in next 7 days
-                if not opp.deadline or (opp.deadline - today).days > 7 or opp.deadline < today:
-                    continue
-            elif timeframe == "month":
-                # Closing in next 30 days
-                if not opp.deadline or (opp.deadline - today).days > 30 or opp.deadline < today:
+            # Timeframe filter: closing within the next 3 / 7 / 30 days (never past ones).
+            horizon = _TIMEFRAME_DAYS.get(timeframe or "")
+            if horizon is not None:
+                if not opp.deadline or not 0 <= (opp.deadline - today).days <= horizon:
                     continue
 
             # Query search
@@ -380,6 +227,10 @@ def create_app() -> FastAPI:
                     "application_url": opp.application_url or opp.source_url,
                     "source_name": opp.source_name,
                     "status": opp_status,
+                    "listing_status": opp.status,
+                    "details_extracted": opp.extraction_ok,
+                    "first_seen": _iso(opp.first_seen),
+                    "last_seen": _iso(opp.last_seen),
                 }
             )
             if len(results) >= 100:
@@ -424,6 +275,11 @@ def create_app() -> FastAPI:
             "fit_score": opp.fit_score,
             "fit_reason": opp.fit_reason,
             "application_url": opp.application_url or opp.source_url,
+            "source_name": opp.source_name,
+            "listing_status": opp.status,
+            "details_extracted": opp.extraction_ok,
+            "first_seen": _iso(opp.first_seen),
+            "last_seen": _iso(opp.last_seen),
             "status": user_state.status if user_state else "radar",
             "notes": user_state.notes if user_state else "",
             "has_drafts": app_row is not None,
@@ -466,15 +322,48 @@ def create_app() -> FastAPI:
         }
 
     async def _safe_scan() -> None:
+        def progress(phase: str, done: int, total: int) -> None:
+            scan_state.update(phase=phase, done=done, total=total)
+
         try:
-            await run_scan(force=True)
+            result = await run_scan(force=True, progress=progress)
+            scan_state["result"] = {
+                k: result.get(k)
+                for k in (
+                    "error",
+                    "items_found",
+                    "items_new",
+                    "extraction_failed",
+                    "degraded",
+                    "degraded_reason",
+                )
+                if k in result
+            }
         except Exception as exc:
             log.warning("web.scan_failed", error=str(exc))
+            scan_state["result"] = {"error": str(exc)}
+        finally:
+            scan_state.update(running=False, finished_at=_now_iso(), phase="done")
 
     @app.post("/api/scan")
-    async def trigger_scan(background_tasks: BackgroundTasks) -> dict[str, str]:
+    async def trigger_scan(background_tasks: BackgroundTasks) -> dict[str, Any]:
+        if scan_state["running"]:
+            raise HTTPException(status_code=409, detail="A scan is already running")
+        scan_state.update(
+            running=True,
+            started_at=_now_iso(),
+            finished_at=None,
+            phase="starting",
+            done=0,
+            total=0,
+            result=None,
+        )
         background_tasks.add_task(_safe_scan)
-        return {"message": "Scan started in background"}
+        return {"message": "Scan started", "status": dict(scan_state)}
+
+    @app.get("/api/scan/status")
+    async def get_scan_status() -> dict[str, Any]:
+        return dict(scan_state)
 
     @app.get("/api/digest")
     async def get_daily_digest(timeframe: str = Query("day")) -> dict[str, Any]:
@@ -497,7 +386,11 @@ def create_app() -> FastAPI:
         closing_soon.sort(key=lambda o: o.deadline or date.max)
 
         # Top hot picks (ranked by fit score)
-        hot_picks = sorted(valid_opps, key=lambda o: o.fit_score, reverse=True)[:10]
+        hot_picks = sorted(
+            (o for o in valid_opps if o.eligibility_verdict != "Not eligible"),
+            key=lambda o: o.fit_score,
+            reverse=True,
+        )[:10]
 
         digest_markdown = format_digest(valid_opps[:20])
 
@@ -627,6 +520,45 @@ def create_app() -> FastAPI:
         return {"success": True, "message": "Profile updated successfully"}
 
     return app
+
+
+_TIMEFRAME_DAYS = {"day": 3, "week": 7, "month": 30}
+
+# One scan at a time per server process; the UI polls /api/scan/status.
+scan_state: dict[str, Any] = {
+    "running": False,
+    "started_at": None,
+    "finished_at": None,
+    "phase": "idle",
+    "done": 0,
+    "total": 0,
+    "result": None,
+}
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _iso(value: datetime | None) -> str | None:
+    """Stored timestamps are naive UTC; mark them as such for the browser."""
+    if value is None:
+        return None
+    return value.replace(tzinfo=UTC).isoformat() if value.tzinfo is None else value.isoformat()
+
+
+def _scan_degraded_reason(scan: Any) -> str | None:
+    """The DEGRADED note a scan recorded in its errors, if any."""
+    if scan is None or not scan.errors:
+        return None
+    try:
+        errors = json.loads(scan.errors)
+    except ValueError:
+        return None
+    for err in errors:
+        if isinstance(err, str) and err.startswith("DEGRADED: "):
+            return err.removeprefix("DEGRADED: ")
+    return None
 
 
 app = create_app()

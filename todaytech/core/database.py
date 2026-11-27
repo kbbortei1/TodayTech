@@ -430,8 +430,10 @@ async def get_saved_opportunities(session: AsyncSession) -> list[UserStateRow]:
     return list(result.scalars().all())
 
 
-async def get_last_scan(session: AsyncSession) -> ScanRow | None:
-    """Get the most recent scan."""
+async def get_last_scan(session: AsyncSession, *, finished_only: bool = False) -> ScanRow | None:
+    """Get the most recent scan (optionally only one that ran to completion)."""
     stmt = select(ScanRow).order_by(ScanRow.started_at.desc()).limit(1)
+    if finished_only:
+        stmt = stmt.where(ScanRow.finished_at.is_not(None))
     result = await session.execute(stmt)
     return result.scalar_one_or_none()

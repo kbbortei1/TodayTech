@@ -2,158 +2,150 @@
 
 from __future__ import annotations
 
+from datetime import date, timedelta
+from typing import Any
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from todaytech.core.database import get_session, init_db
-from todaytech.web.app import _seed_demo_if_empty, create_app
+from todaytech.core.database import get_session, init_db, upsert_opportunity
+from todaytech.web import app as web_app
+from todaytech.web.app import create_app
+
+
+def _sample_rows() -> list[dict[str, Any]]:
+    """Test-only listings. (The app itself no longer seeds anything.)"""
+    today = date.today()
+
+    def row(ext_id: str, title: str, type_: str, days: int | None, **extra: Any) -> dict:
+        return {
+            "external_id": ext_id,
+            "title": title,
+            "type": type_,
+            "organizer": extra.pop("organizer", "Test Org"),
+            "deadline": today + timedelta(days=days) if days is not None else None,
+            "fit_score": extra.pop("fit_score", 70),
+            "eligibility_verdict": extra.pop("verdict", "Eligible"),
+            "source_name": "test-fixture",
+            **extra,
+        }
+
+    return [
+        row("t-gsoc", "Google Summer of Code Test Mentee Program", "fellowship", 45),
+        row("t-hack", "Test AI Hackathon", "hackathon", 2, fit_score=90),
+        row("t-grant", "Test Open Source Grant", "grant", 6),
+        row("t-amb", "Test Campus Experts Student Ambassador Program", "ambassador", None),
+        row("t-old", "Closed Test Scholarship", "scholarship", -5, fit_score=99),
+        row("t-ne", "Restricted Test Fellowship", "fellowship", 10, verdict="Not eligible"),
+    ]
 
 
 @pytest.fixture(autouse=True)
 async def setup_test_db(tmp_path):
-    # Isolated DB per test. ASGITransport doesn't fire startup events, so seed here.
     await init_db(f"sqlite+aiosqlite:///{(tmp_path / 'test.db').as_posix()}")
     async with get_session() as session:
-        await _seed_demo_if_empty(session)
+        for item in _sample_rows():
+            await upsert_opportunity(session, item)
+        await session.commit()
+        from todaytech.core.database import refresh_lifecycle
+
+        await refresh_lifecycle(session)
+        await session.commit()
+    web_app.scan_state.update(running=False, result=None)
 
 
-@pytest.mark.asyncio
-async def test_api_stats():
-    app = create_app()
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        res = await client.get("/api/stats")
-        assert res.status_code == 200
-        data = res.json()
-        assert "total_opportunities" in data
-        assert "closing_soon_count" in data
-        assert "saved_count" in data
+@pytest.fixture
+async def client():
+    transport = ASGITransport(app=create_app())
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        yield c
 
 
-@pytest.mark.asyncio
-async def test_api_opportunities_and_timeframe():
-    app = create_app()
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        # Fetch all radar items
-        res = await client.get("/api/opportunities?status=radar")
-        assert res.status_code == 200
-        items = res.json()
-        assert isinstance(items, list)
-
-        # Test timeframe filtering: day, week, month
-        res_day = await client.get("/api/opportunities?status=radar&timeframe=day")
-        assert res_day.status_code == 200
-        items_day = res_day.json()
-        assert isinstance(items_day, list)
-
-        res_week = await client.get("/api/opportunities?status=radar&timeframe=week")
-        assert res_week.status_code == 200
-        items_week = res_week.json()
-        assert isinstance(items_week, list)
-
-        res_month = await client.get("/api/opportunities?status=radar&timeframe=month")
-        assert res_month.status_code == 200
-        items_month = res_month.json()
-        assert isinstance(items_month, list)
+async def _ids(client: AsyncClient, **params: Any) -> list[str]:
+    res = await client.get("/api/opportunities", params=params)
+    assert res.status_code == 200
+    return [item["id"] for item in res.json()]
 
 
-@pytest.mark.asyncio
-async def test_save_and_unsave_workflow():
-    app = create_app()
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        # Get one opportunity
-        res = await client.get("/api/opportunities?status=all")
-        assert res.status_code == 200
-        items = res.json()
-        assert len(items) > 0
-        opp_id = items[0]["id"]
-
-        # Save opportunity
-        res_save = await client.post(
-            f"/api/opportunity/{opp_id}/state",
-            json={"status": "saved", "notes": "Saved for testing"},
-        )
-        assert res_save.status_code == 200
-        assert res_save.json()["status"] == "saved"
-
-        # Check it appears in pipeline
-        res_pipeline = await client.get("/api/opportunities?status=pipeline")
-        assert res_pipeline.status_code == 200
-        pipeline_items = res_pipeline.json()
-        pipeline_ids = [item["id"] for item in pipeline_items]
-        assert opp_id in pipeline_ids
-
-        # Unsave opportunity (set back to radar)
-        res_unsave = await client.post(
-            f"/api/opportunity/{opp_id}/state",
-            json={"status": "radar", "notes": ""},
-        )
-        assert res_unsave.status_code == 200
-        assert res_unsave.json()["status"] == "radar"
-
-        # Verify it is removed from saved list
-        res_saved = await client.get("/api/opportunities?status=saved")
-        assert res_saved.status_code == 200
-        saved_ids = [item["id"] for item in res_saved.json()]
-        assert opp_id not in saved_ids
+async def test_api_stats(client):
+    data = (await client.get("/api/stats")).json()
+    assert data["total_opportunities"] == 5  # the expired listing is not counted
+    assert data["closing_soon_count"] == 2
+    assert "last_scan" in data and "scan_running" in data
 
 
-@pytest.mark.asyncio
-async def test_search_query():
-    app = create_app()
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-
-        async def search(q: str) -> list[str]:
-            res = await client.get("/api/opportunities", params={"status": "all", "query": q})
-            assert res.status_code == 200
-            return [item["title"] for item in res.json()]
-
-        # Case-insensitive, and multi-word terms need not be adjacent
-        assert any("Google Summer of Code" in t for t in await search("GOOGLE"))
-        assert any("Google Summer of Code" in t for t in await search("google code"))
-        # Matches on type, not just title text
-        assert any("Hackathon" in t for t in await search("hackathon"))
-        # Every term must match
-        assert await search("google zzz-no-such-term") == []
-        # Campus ambassador programs are searchable by type and title text
-        assert any("Campus Experts" in t for t in await search("campus ambassador"))
+async def test_radar_hides_expired_listings(client):
+    radar = await _ids(client, status="radar")
+    assert "t-old" not in radar
+    assert "t-old" in await _ids(client, status="all")
 
 
-@pytest.mark.asyncio
-async def test_ambassador_type_filter():
-    app = create_app()
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        res = await client.get("/api/opportunities", params={"status": "all", "type": "ambassador"})
-        assert res.status_code == 200
-        items = res.json()
-        assert len(items) > 0
-        assert all(item["type"] == "ambassador" for item in items)
+async def test_timeframes_never_include_past_deadlines(client):
+    assert set(await _ids(client, status="radar", timeframe="day")) == {"t-hack"}
+    assert set(await _ids(client, status="radar", timeframe="week")) == {"t-hack", "t-grant"}
+    month = await _ids(client, status="radar", timeframe="month")
+    assert "t-old" not in month and "t-amb" not in month  # no deadline → not "closing"
 
 
-@pytest.mark.asyncio
-async def test_api_digest_horizons():
-    app = create_app()
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        # Day horizon
-        res = await client.get("/api/digest?timeframe=day")
-        assert res.status_code == 200
-        data = res.json()
-        assert "closing_soon" in data
-        assert "hot_picks" in data
-        assert "digest_markdown" in data
-        assert data["timeframe"] == "day"
+async def test_saved_listing_stays_in_pipeline_after_it_closes(client):
+    await client.post("/api/opportunity/t-old/state", json={"status": "saved"})
+    assert "t-old" in await _ids(client, status="pipeline")
+    detail = (await client.get("/api/opportunity/t-old")).json()
+    assert detail["listing_status"] == "expired"
 
-        # Week horizon
-        res_week = await client.get("/api/digest?timeframe=week")
-        assert res_week.status_code == 200
-        assert res_week.json()["timeframe"] == "week"
 
-        # Month horizon
-        res_month = await client.get("/api/digest?timeframe=month")
-        assert res_month.status_code == 200
-        assert res_month.json()["timeframe"] == "month"
+async def test_save_and_unsave_workflow(client):
+    res = await client.post("/api/opportunity/t-gsoc/state", json={"status": "saved"})
+    assert res.json()["status"] == "saved"
+    assert "t-gsoc" in await _ids(client, status="pipeline")
+    await client.post("/api/opportunity/t-gsoc/state", json={"status": "radar"})
+    assert "t-gsoc" not in await _ids(client, status="saved")
+
+
+async def test_search_query(client):
+    async def search(q: str) -> list[str]:
+        res = await client.get("/api/opportunities", params={"status": "all", "query": q})
+        return [item["title"] for item in res.json()]
+
+    assert any("Google Summer of Code" in t for t in await search("GOOGLE"))
+    assert any("Google Summer of Code" in t for t in await search("google code"))
+    assert any("Hackathon" in t for t in await search("hackathon"))
+    assert await search("google zzz-no-such-term") == []
+    assert any("Campus Experts" in t for t in await search("campus ambassador"))
+
+
+async def test_ambassador_type_filter(client):
+    res = await client.get("/api/opportunities", params={"status": "all", "type": "ambassador"})
+    items = res.json()
+    assert items and all(item["type"] == "ambassador" for item in items)
+
+
+async def test_api_digest(client):
+    for timeframe in ("day", "week", "month"):
+        data = (await client.get(f"/api/digest?timeframe={timeframe}")).json()
+        assert data["timeframe"] == timeframe
+        hot = [i["id"] for i in data["hot_picks"]]
+        closing = [i["id"] for i in data["closing_soon"]]
+        assert "t-old" not in hot + closing  # expired
+        assert "t-ne" not in hot  # not eligible is never a "hot pick"
+        assert "Closed Test Scholarship" not in data["digest_markdown"]
+
+
+async def test_scan_runs_one_at_a_time(client, monkeypatch):
+    started: list[bool] = []
+
+    async def fake_run_scan(**kwargs):
+        started.append(True)
+        kwargs["progress"]("evaluating", 3, 10)
+        return {"items_found": 10, "items_new": 2, "degraded": False}
+
+    monkeypatch.setattr(web_app, "run_scan", fake_run_scan)
+
+    web_app.scan_state["running"] = True  # pretend one is in flight
+    assert (await client.post("/api/scan")).status_code == 409
+    web_app.scan_state["running"] = False
+
+    assert (await client.post("/api/scan")).status_code == 200
+    status = (await client.get("/api/scan/status")).json()
+    assert started == [True]
+    assert status["running"] is False and status["result"]["items_new"] == 2
