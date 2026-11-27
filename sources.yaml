@@ -11,23 +11,24 @@ sources:
     enabled: true
     tags: [scholarship, fellowship, global]
 
+  # Disabled 2026-11-27: the site serves a self-signed TLS certificate.
   - name: "Scholarship Positions"
     type: rss
     value: "https://www.scholarshippositions.com/feed/"
-    enabled: true
+    enabled: false
     tags: [scholarship, global]
 
   # ── Search Queries ─────────────────────────────────────────
   # These are run through your configured search APIs.
   - name: "Tech Internships"
     type: search_query
-    value: "tech internship 2025 open application"
+    value: "tech internship {year} open application"
     enabled: true
     tags: [internship]
 
   - name: "STEM Scholarships"
     type: search_query
-    value: "STEM scholarship 2025 undergraduate application open"
+    value: "STEM scholarship {year} undergraduate application open"
     enabled: true
     tags: [scholarship]
 
