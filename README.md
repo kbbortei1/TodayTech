@@ -178,6 +178,8 @@ TodayTech includes a fast terminal interface:
 | `todaytech init` | Interactive terminal onboarding wizard to build `profile.yaml` |
 | `todaytech scan` | Crawl sources, evaluate eligibility with AI, and update the database |
 | `todaytech digest` | Render and display the latest personalized digest in your terminal |
+| `todaytech doctor` | Check that each configured AI model answers, and flag unfinished profile fields |
+| `todaytech sources` | Probe every listing source once and report how many items (with deadlines) it returns |
 | `todaytech list` | Browse active opportunities with interactive filters (`--type`, `--min-score`) |
 | `todaytech details <id>` | View complete metadata, requirements, and eligibility reasoning |
 | `todaytech apply <id>` | Launch Application Assistant to generate tailored `.md` and `.docx` drafts |

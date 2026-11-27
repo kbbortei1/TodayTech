@@ -231,6 +231,123 @@ def scan(force: bool, notify: bool) -> None:
 
 
 # ---------------------------------------------------------------------------
+# todaytech doctor
+# ---------------------------------------------------------------------------
+
+
+@cli.command()
+def doctor() -> None:
+    """Check that each configured LLM provider and model actually answers."""
+    from rich.table import Table
+
+    from todaytech.core.config import get_settings
+    from todaytech.core.llm import _describe_error, create_llm_client_from_settings
+
+    settings = get_settings()
+    llm = create_llm_client_from_settings(settings)
+
+    async def _check() -> list[tuple[str, str, bool, str]]:
+        rows = []
+        for name, model in llm.providers:
+            try:
+                reply = await llm.call_provider(name, "Reply with the single word OK.")
+                rows.append((name, model, True, reply.strip()[:40]))
+            except Exception as exc:
+                rows.append((name, model, False, _describe_error(exc)))
+        return rows
+
+    console.print("\n🩺 [bold]TodayTech doctor[/bold]\n")
+    rows = asyncio.run(_check())
+
+    table = Table(title="LLM providers (tried in this order)")
+    table.add_column("Provider")
+    table.add_column("Model")
+    table.add_column("Status")
+    table.add_column("Detail", overflow="fold")
+    for name, model, ok, detail in rows:
+        table.add_row(name, model, "[green]OK[/green]" if ok else "[red]FAIL[/red]", detail)
+    console.print(table)
+
+    if not any(ok for _, _, ok, _ in rows):
+        console.print(
+            "\n[bold red]No LLM provider works.[/bold red] Scans will store listings without "
+            "deadlines or eligibility.\nFix a key, or set a current model in .env "
+            "(GEMINI_MODEL, GROQ_MODEL, OPENROUTER_MODEL, OLLAMA_MODEL)."
+        )
+    elif not rows[0][2]:
+        console.print(
+            f"\n[yellow]{rows[0][0]} (first choice) is failing; scans fall back to the next "
+            "working provider.[/yellow]"
+        )
+
+    search = settings.available_search_providers
+    console.print(
+        f"\n🔎 Search providers configured: {', '.join(search) if search else '[red]none[/red]'}"
+    )
+    tg = bool(settings.telegram_bot_token and settings.telegram_user_id)
+    console.print(f"📲 Telegram delivery: {'configured' if tg else 'not configured (optional)'}")
+
+    from todaytech.core.config import load_profile
+
+    profile = load_profile(settings.profile_path)
+    if profile is None:
+        console.print("👤 Profile: [red]missing[/red] — run [bold]todaytech init[/bold]\n")
+    elif profile.placeholder_fields:
+        console.print(
+            f"👤 Profile: [yellow]{', '.join(profile.placeholder_fields)} not set[/yellow] "
+            "(still the example placeholder). Country-restricted listings can't be matched "
+            "until you fill these in profile.yaml.\n"
+        )
+    else:
+        console.print(f"👤 Profile: {profile.country}, {profile.level}\n")
+
+
+# ---------------------------------------------------------------------------
+# todaytech sources
+# ---------------------------------------------------------------------------
+
+
+@cli.command()
+@click.option("--timeout", default=60, help="Seconds to wait for each source")
+def sources(timeout: int) -> None:
+    """Probe every keyless/configured collector once and report what it returns.
+
+    Search APIs are skipped (each probe would spend paid credits).
+    """
+    from rich.table import Table
+
+    from todaytech.collectors import get_all_collectors
+    from todaytech.collectors.search import SearchCollector
+    from todaytech.core.config import get_settings
+    from todaytech.core.dates import parse_date
+
+    settings = get_settings()
+    collectors = [c for c in get_all_collectors(settings) if not isinstance(c, SearchCollector)]
+
+    async def _probe(collector) -> tuple[str, str, int, int, str]:
+        try:
+            items = await asyncio.wait_for(collector.collect([]), timeout)
+        except Exception as exc:
+            return collector.name, "FAIL", 0, 0, f"{type(exc).__name__}: {str(exc)[:120]}"
+        dated = sum(1 for i in items if parse_date(i.get("deadline")))
+        status = "OK" if items else "EMPTY"
+        sample = items[0].get("title", "")[:50] if items else ""
+        return collector.name, status, len(items), dated, sample
+
+    async def _run() -> list[tuple[str, str, int, int, str]]:
+        return list(await asyncio.gather(*(_probe(c) for c in collectors)))
+
+    console.print("\n📡 [bold]Probing sources...[/bold]\n")
+    table = Table(title="Collectors (search APIs not probed)")
+    for col in ("Source", "Status", "Items", "With deadline", "Sample / error"):
+        table.add_column(col, overflow="fold")
+    colour = {"OK": "green", "EMPTY": "yellow", "FAIL": "red"}
+    for name, status, n, dated, detail in asyncio.run(_run()):
+        table.add_row(name, f"[{colour[status]}]{status}[/]", str(n), str(dated), detail)
+    console.print(table)
+
+
+# ---------------------------------------------------------------------------
 # todaytech run
 # ---------------------------------------------------------------------------
 
