@@ -88,8 +88,17 @@ class Settings(BaseSettings):
 
     # ── Validation helpers ───────────────────────────────────
 
-    def validate_runtime(self, require_search_and_llm: bool = True) -> None:
-        """Fail fast if critical keys are missing for live bot or scan operations."""
+    def validate_runtime(
+        self,
+        require_search_and_llm: bool = True,
+        *,
+        require_telegram: bool = True,
+    ) -> None:
+        """Fail fast if critical keys are missing for live bot or scan operations.
+
+        Scans (CLI, web, cron) pass ``require_telegram=False``: Telegram is only needed
+        to run the bot or push a digest, never to collect opportunities.
+        """
         import os
 
         if os.environ.get("TODAYTECH_SKIP_KEY_VALIDATION") == "1":
@@ -97,12 +106,13 @@ class Settings(BaseSettings):
 
         errors: list[str] = []
 
-        if not self.telegram_bot_token or str(self.telegram_bot_token).startswith("your"):
-            errors.append("TELEGRAM_BOT_TOKEN is missing — create a bot via @BotFather.")
-        if not self.telegram_user_id:
-            errors.append(
-                "TELEGRAM_USER_ID is missing — send /start to @userinfobot to find yours."
-            )
+        if require_telegram:
+            if not self.telegram_bot_token or str(self.telegram_bot_token).startswith("your"):
+                errors.append("TELEGRAM_BOT_TOKEN is missing — create a bot via @BotFather.")
+            if not self.telegram_user_id:
+                errors.append(
+                    "TELEGRAM_USER_ID is missing — send /start to @userinfobot to find yours."
+                )
 
         if require_search_and_llm:
             has_search = any(
