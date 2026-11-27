@@ -53,6 +53,11 @@ class LanguageLevel(str, enum.Enum):
 # ---------------------------------------------------------------------------
 
 
+def is_placeholder(value: object) -> bool:
+    """True for template values like "Your Country" left over from profile.example.yaml."""
+    return isinstance(value, str) and value.strip().lower().startswith("your ")
+
+
 class LanguageEntry(BaseModel):
     language: str
     level: LanguageLevel = LanguageLevel.INTERMEDIATE
@@ -107,6 +112,23 @@ class UserProfile(BaseModel):
 
     writing_samples: list[str] = Field(default_factory=list)
     cv_path: str = ""
+
+    @field_validator("name", "country", "city", "university", mode="before")
+    @classmethod
+    def _blank_placeholder(cls, v: object) -> object:
+        # profile.example.yaml ships "Your Country" etc.; an untouched placeholder must not
+        # be matched against real eligibility rules or sent as a search term.
+        return "" if is_placeholder(v) else v
+
+    @field_validator("citizenship", mode="after")
+    @classmethod
+    def _drop_placeholder_citizenship(cls, v: list[str]) -> list[str]:
+        return [c for c in v if not is_placeholder(c)]
+
+    @property
+    def placeholder_fields(self) -> list[str]:
+        """Core fields still empty — usually because the example profile was copied as-is."""
+        return [f for f in ("country", "university") if not getattr(self, f)]
 
     @field_validator("year", mode="before")
     @classmethod
