@@ -1,0 +1,129 @@
+{
+ "hackathons": [
+  {
+   "id": 32155,
+   "title": "SMBP FinHack",
+   "displayed_location": {
+    "icon": "globe",
+    "location": "Online"
+   },
+   "open_state": "open",
+   "url": "https://smbp-finhack.devpost.com/",
+   "time_left_to_submission": "about 4 hours left",
+   "submission_period_dates": "Nov 18 - 27, 2026",
+   "themes": [
+    {
+     "id": 23,
+     "name": "Beginner Friendly"
+    },
+    {
+     "id": 3,
+     "name": "Fintech"
+    },
+    {
+     "id": 22,
+     "name": "Open Ended"
+    }
+   ],
+   "prize_amount": "$<span data-currency-value>0</span>",
+   "prizes_counts": {
+    "cash": 0,
+    "other": 7
+   },
+   "registrations_count": 61,
+   "featured": false,
+   "organization_name": "Small Money, Big Plan",
+   "winners_announced": false,
+   "submission_gallery_url": "https://smbp-finhack.devpost.com/project-gallery",
+   "start_a_submission_url": "https://smbp-finhack.devpost.com/challenges/start_a_submission",
+   "invite_only": false,
+   "eligibility_requirement_invite_only_description": null,
+   "managed_by_devpost_badge": false
+  },
+  {
+   "id": 31716,
+   "title": "hackaTUM 2026",
+   "displayed_location": {
+    "icon": "map-marker-alt",
+    "location": "Technical University of Munich, FMI"
+   },
+   "open_state": "open",
+   "url": "https://hackatum26.devpost.com/",
+   "time_left_to_submission": "about 10 hours left",
+   "submission_period_dates": "Nov 27 - 28, 2026",
+   "themes": [
+    {
+     "id": 23,
+     "name": "Beginner Friendly"
+    },
+    {
+     "id": 19,
+     "name": "Education"
+    },
+    {
+     "id": 21,
+     "name": "Enterprise"
+    }
+   ],
+   "prize_amount": "\u20ac<span data-currency-value>0</span>",
+   "prizes_counts": {
+    "cash": 0,
+    "other": 14
+   },
+   "registrations_count": 266,
+   "featured": false,
+   "organization_name": "Technical University of Munich",
+   "winners_announced": false,
+   "submission_gallery_url": "https://hackatum26.devpost.com/project-gallery",
+   "start_a_submission_url": "https://hackatum26.devpost.com/challenges/start_a_submission",
+   "invite_only": false,
+   "eligibility_requirement_invite_only_description": null,
+   "managed_by_devpost_badge": false
+  },
+  {
+   "id": 31956,
+   "title": "Build Day 2",
+   "displayed_location": {
+    "icon": "map-marker-alt",
+    "location": "Durham University, Entrepreneurs Durham"
+   },
+   "open_state": "open",
+   "url": "https://build-day.devpost.com/",
+   "time_left_to_submission": "1 day left",
+   "submission_period_dates": "Nov 24 - 28, 2026",
+   "themes": [
+    {
+     "id": 23,
+     "name": "Beginner Friendly"
+    },
+    {
+     "id": 6,
+     "name": "Machine Learning/AI"
+    },
+    {
+     "id": 8,
+     "name": "Voice skills"
+    }
+   ],
+   "prize_amount": "\u00a3<span data-currency-value>1,000</span>",
+   "prizes_counts": {
+    "cash": 1,
+    "other": 2
+   },
+   "registrations_count": 26,
+   "featured": false,
+   "organization_name": "Durham College",
+   "winners_announced": false,
+   "submission_gallery_url": "https://build-day.devpost.com/project-gallery",
+   "start_a_submission_url": "https://build-day.devpost.com/challenges/start_a_submission",
+   "invite_only": false,
+   "eligibility_requirement_invite_only_description": null,
+   "managed_by_devpost_badge": false
+  }
+ ],
+ "meta": {
+  "total_count": 61,
+  "per_page": 3,
+  "fuzzy": false
+ }
+}

@@ -67,6 +67,10 @@ class Settings(BaseSettings):
     reddit_client_secret: str = ""
     reddit_user_agent: str = "TodayTech/1.0"
 
+    # ── Kaggle (optional; enables the Kaggle competitions collector) ──
+    kaggle_username: str = ""
+    kaggle_key: str = ""
+
     # ── Telegram channels (optional) ─────────────────────────
     telegram_api_id: int = 0
     telegram_api_hash: str = ""

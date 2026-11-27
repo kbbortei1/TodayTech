@@ -51,7 +51,7 @@ class RedditCollector(Collector):
             for sub_name in subreddits:
                 try:
                     subreddit = await reddit.subreddit(sub_name)
-                    async for post in subreddit.hot(limit=15):
+                    async for post in subreddit.new(limit=25):
                         # Filter for relevant posts
                         title_lower = post.title.lower()
                         is_relevant = any(

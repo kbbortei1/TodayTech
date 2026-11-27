@@ -31,7 +31,7 @@ Searching for opportunities manually means drowning in noise: expired deadlines,
 flowchart TD
     subgraph Sources ["Multi-Source Ingestion"]
         RSS["RSS / Atom Feeds"]
-        DEVPOST["Devpost / Devfolio / MLH"]
+        DEVPOST["Devpost / Devfolio / MLH / HackerEarth"]
         REDDIT["Reddit Subreddits via PRAW"]
         TELEGRAM["Public Telegram Channels"]
         SEARCH["Tavily / Brave / Google Search"]

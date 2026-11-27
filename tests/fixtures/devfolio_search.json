@@ -1,0 +1,50 @@
+{
+ "hits": {
+  "hits": [
+   {
+    "_source": {
+     "name": "Founders' House Kolkata",
+     "slug": "founders-house-kolkata",
+     "starts_at": "2026-11-08T18:30:00+00:00",
+     "ends_at": "2026-11-29T18:30:00+00:00",
+     "is_online": false,
+     "location": null,
+     "city": null,
+     "country": null,
+     "tagline": "Build. Validate. Launch.",
+     "themes": [],
+     "hosted_by": null,
+     "desc": "Kolkata's most relentless national-level 72-hour startup sprint. 10 elite founder squads selected from universities across India live on site at AIC Techno (Offbeat CCU), crack raw mentor problems, build production MVPs, and pitch live to venture syndicates.\n\nOrganized by Hult Prize at TIU and hoste",
+     "hackathon_setting": {
+      "reg_ends_at": "2026-11-29T18:30:00+00:00",
+      "subdomain": "founders-house-kolkata",
+      "women_only": false,
+      "external_apply_url": null
+     }
+    }
+   },
+   {
+    "_source": {
+     "name": "ABHYUDAYA 2026",
+     "slug": "abhyudaya",
+     "starts_at": "2026-12-05T03:30:00+00:00",
+     "ends_at": "2026-12-05T10:30:00+00:00",
+     "is_online": false,
+     "location": "Govt Engineering College, Challakere Rural, Karnataka, India",
+     "city": "Challakere Rural",
+     "country": "India",
+     "tagline": "RISE THROUGH INNOVATION",
+     "themes": [],
+     "hosted_by": null,
+     "desc": "ABHYUDAYA 2026\n\nRISE THROUGH INNOVATION\n\nGEC HACKFEST | 8-HOUR HACKATHON\n\nWelcome to ABHYUDAYA 2026 \u2013 GEC HACKFEST!\n\nGovernment Engineering College, Challakere, affiliated with Visvesvaraya Technological University (VTU), invites students to participate in an exciting 8-hour hackathon. Bring your id",
+     "hackathon_setting": {
+      "reg_ends_at": "2026-11-30T10:30:00+00:00",
+      "subdomain": "abhyudaya",
+      "women_only": false,
+      "external_apply_url": null
+     }
+    }
+   }
+  ]
+ }
+}
