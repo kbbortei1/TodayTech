@@ -31,6 +31,11 @@ def format_digest(
             continue
         if opp.is_scam:
             continue
+        # Closed or long-unseen listings don't belong in a "what to apply for" digest.
+        if getattr(opp, "status", "active") != "active":
+            continue
+        if opp.deadline and opp.deadline < today:
+            continue
 
         if opp.deadline and (opp.deadline - today) <= timedelta(days=7):
             closing_soon.append(opp)

@@ -108,6 +108,7 @@ async def _deadline_reminder_job(context: Any) -> None:
             # Get saved opportunities with upcoming deadlines
             stmt = (
                 select(OpportunityRow)
+                .where(OpportunityRow.status == "active", OpportunityRow.is_scam.is_(False))
                 .where(OpportunityRow.deadline >= today)
                 .where(OpportunityRow.deadline <= today + timedelta(days=8))
                 .order_by(OpportunityRow.deadline.asc())
