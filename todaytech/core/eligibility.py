@@ -35,7 +35,13 @@ def _check_country(opp: Opportunity, profile: UserProfile) -> tuple[EligibilityV
     allowed = [c.lower().strip() for c in opp.countries_allowed]
     if "all" in allowed or "global" in allowed:
         return None
-    user_countries = [profile.country.lower()] + [c.lower() for c in profile.citizenship]
+    user_countries = [c.lower() for c in [profile.country, *profile.citizenship] if c.strip()]
+    if not user_countries:
+        # We can't rule the user in or out — that is a "check", never a rejection.
+        return EligibilityVerdict.CHECK, (
+            f"Restricted to {', '.join(opp.countries_allowed)} — set your country in "
+            "profile.yaml to check this automatically"
+        )
     if any(c in allowed for c in user_countries):
         return None
     return EligibilityVerdict.NOT_ELIGIBLE, (
@@ -101,7 +107,23 @@ def rule_check(opp: Opportunity, profile: UserProfile) -> tuple[EligibilityVerdi
         if result is not None:
             return result
 
+    if not _has_eligibility_info(opp):
+        # Nothing was stated, so nothing was checked — don't present that as a pass.
+        return (
+            EligibilityVerdict.CHECK,
+            "No eligibility requirements found — confirm on the listing",
+        )
+
     return EligibilityVerdict.ELIGIBLE, "Passes all rule-based eligibility checks"
+
+
+def _has_eligibility_info(opp: Opportunity) -> bool:
+    return bool(
+        opp.countries_allowed
+        or opp.level_required
+        or opp.field_required
+        or opp.eligibility_text.strip()
+    )
 
 
 # ---------------------------------------------------------------------------

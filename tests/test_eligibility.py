@@ -137,3 +137,14 @@ class TestRuleCheckIntegration:
         )
         verdict, reason = rule_check(opp, profile)
         assert verdict == EligibilityVerdict.ELIGIBLE
+
+    def test_no_stated_requirements_is_check_not_eligible(self):
+        # Nothing was stated, so nothing was verified: that is not a pass.
+        verdict, _ = rule_check(_make_opp(), _make_profile())
+        assert verdict == EligibilityVerdict.CHECK
+
+    def test_unknown_user_country_is_check_not_rejection(self):
+        opp = _make_opp(countries_allowed=["Ghana", "Kenya"])
+        verdict, reason = rule_check(opp, _make_profile(country="", citizenship=[]))
+        assert verdict == EligibilityVerdict.CHECK
+        assert "profile.yaml" in reason
