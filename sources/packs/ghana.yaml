@@ -35,12 +35,12 @@ sources:
   # ── University Sources ─────────────────────────────────────
   - name: "University of Ghana Scholarships"
     type: search_query
-    value: "University of Ghana scholarship 2025 application"
+    value: "University of Ghana scholarship {year} application"
     tags: [scholarship, university]
 
   - name: "KNUST Scholarships"
     type: search_query
-    value: "KNUST scholarship opportunity 2025"
+    value: "KNUST scholarship opportunity {year}"
     tags: [scholarship, university]
 
   - name: "Ashesi University Scholarships"
@@ -51,7 +51,7 @@ sources:
   # ── Tech Communities ───────────────────────────────────────
   - name: "Ghana Tech Community"
     type: search_query
-    value: "Ghana tech hackathon 2025"
+    value: "Ghana tech hackathon {year}"
     tags: [hackathon, tech]
 
   - name: "DevFest Ghana"
@@ -67,12 +67,12 @@ sources:
   # ── Regional Opportunities ─────────────────────────────────
   - name: "Africa-wide Scholarships"
     type: search_query
-    value: "Africa scholarship undergraduate 2025 open"
+    value: "Africa scholarship undergraduate {year} open"
     tags: [scholarship, africa]
 
   - name: "West Africa Hackathons"
     type: search_query
-    value: "West Africa hackathon technology 2025"
+    value: "West Africa hackathon technology {year}"
     tags: [hackathon, africa]
 
   - name: "DAAD Ghana"
