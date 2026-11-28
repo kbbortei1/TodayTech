@@ -224,6 +224,63 @@ async def _notify_telegram(settings, text: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# todaytech cv
+# ---------------------------------------------------------------------------
+
+
+@cli.command()
+@click.argument("path", required=False, type=click.Path(exists=True, dir_okay=False))
+@click.option("--refresh", is_flag=True, help="Re-read the CV even if it hasn't changed")
+def cv(path: str | None, refresh: bool) -> None:
+    """Add your CV (PDF, DOCX, Markdown or text) and show what was read from it.
+
+    The file is copied to data/cv/ (gitignored) and cv_path is set in profile.yaml.
+    Its text is sent to your configured AI model once to extract the facts.
+    """
+    from todaytech.apply.cv import (
+        cv_summary_for_prompt,
+        load_cv_profile,
+        set_profile_cv_path,
+        store_uploaded_cv,
+    )
+    from todaytech.core.config import get_settings, load_profile
+    from todaytech.core.llm import create_llm_client_from_settings
+
+    settings = get_settings()
+    if path:
+        source = Path(path)
+        try:
+            stored = store_uploaded_cv(source.name, source.read_bytes())
+        except ValueError as exc:
+            console.print(f"[red]❌ {exc}[/red]")
+            return
+        set_profile_cv_path(settings.profile_path, stored.as_posix())
+        console.print(f"📄 Saved to [bold]{stored}[/bold] and set cv_path in profile.yaml")
+
+    profile = load_profile(settings.profile_path)
+    if profile is None or not profile.cv_path:
+        console.print("No CV configured. Run [bold]todaytech cv path/to/cv.pdf[/bold].")
+        return
+
+    console.print("🔎 Reading CV...")
+    parsed = asyncio.run(
+        load_cv_profile(profile, create_llm_client_from_settings(settings), refresh=refresh)
+    )
+    if parsed is None:
+        console.print(
+            "[yellow]⚠️ The CV couldn't be read. Check `todaytech doctor` (AI provider) and that "
+            "the file has selectable text.[/yellow]"
+        )
+        return
+    console.print(
+        f"\n✅ [bold]{len(parsed.experience)}[/bold] roles, [bold]{len(parsed.projects)}[/bold] "
+        f"projects, [bold]{len(parsed.skills)}[/bold] skills, "
+        f"[bold]{len(parsed.achievements)}[/bold] achievements\n"
+    )
+    console.print(cv_summary_for_prompt(parsed), markup=False)
+
+
+# ---------------------------------------------------------------------------
 # todaytech rescore
 # ---------------------------------------------------------------------------
 

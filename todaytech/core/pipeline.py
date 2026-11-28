@@ -18,6 +18,7 @@ import structlog
 from sqlalchemy import select
 from thefuzz import fuzz
 
+from todaytech.apply.cv import load_cv_profile, with_cv_skills
 from todaytech.collectors import get_all_collectors
 from todaytech.collectors.pages import fetch_page_text, page_client, should_fetch
 from todaytech.core.config import get_settings, load_profile
@@ -320,6 +321,8 @@ async def run_scan(
 
     llm = create_llm_client_from_settings(settings)
     today = date.today()
+    # The CV (parsed once, cached) widens relevance matching; queries stay profile-only.
+    scoring_profile = with_cv_skills(profile, await load_cv_profile(profile, llm))
     # Profile-derived queries first, then sources.yaml / pack queries; drop repeats.
     queries = list(
         dict.fromkeys(
@@ -400,7 +403,7 @@ async def run_scan(
                         item["_page_fetched"] = True
                 async with semaphore:
                     opp, extracted_ok, ext_id = await _evaluate_item(
-                        item, profile, llm, today, known=prior
+                        item, scoring_profile, llm, today, known=prior
                     )
                 if extracted_ok and prior is None and _not_an_opportunity(item, opp):
                     return _Outcome(filtered=True, page=bool(item.get("_page_fetched")))
@@ -653,6 +656,7 @@ async def rescore_listings(*, profile: UserProfile | None = None) -> dict[str, i
         return {"error": 1}
     llm = create_llm_client_from_settings(settings)
     today = date.today()
+    profile = with_cv_skills(profile, await load_cv_profile(profile, llm))
     async with get_session() as session:
         rows = list(
             (

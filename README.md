@@ -178,6 +178,7 @@ TodayTech includes a fast terminal interface:
 | `todaytech init` | Interactive terminal onboarding wizard to build `profile.yaml` |
 | `todaytech scan` | Crawl sources, evaluate eligibility with AI, and update the database |
 | `todaytech digest` | Render and display the latest personalized digest in your terminal |
+| `todaytech cv [path]` | Add your CV (PDF, DOCX, Markdown); it is read once and used for scoring and drafts |
 | `todaytech rescore` | Re-judge stored listings against your current profile (run after editing `profile.yaml`) |
 | `todaytech doctor` | Check that each configured AI model answers, and flag unfinished profile fields |
 | `todaytech sources` | Probe every listing source once and report how many items (with deadlines) it returns |
