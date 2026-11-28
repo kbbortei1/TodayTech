@@ -3,213 +3,236 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>TodayTech — Personal Opportunity Radar</title>
-  <meta name="description" content="Personal opportunity-radar for students and early-career developers. Find hackathons, fellowships, internships, and grants you are eligible for.">
-  <link rel="stylesheet" href="/static/css/dashboard.css">
+  <title>TodayTech — Opportunity Radar</title>
+  <meta name="description" content="Your personal radar for hackathons, fellowships, scholarships, internships and grants you can actually apply for.">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    // Apply the saved or system theme before first paint (no flash).
+    (function () {
+      var saved = localStorage.getItem('tt-theme');
+      var dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    })();
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/static/css/dashboard.css">
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to listings</a>
 
-  <!-- Masthead Navigation -->
-  <header class="masthead">
-    <div class="masthead-inner">
-      <a href="/" class="brand" aria-label="TodayTech Home">
-        <div class="brand-badge">T</div>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="/" class="brand" aria-label="TodayTech home">
+        <span class="brand-mark" aria-hidden="true">T</span>
         <span class="brand-name">TodayTech</span>
       </a>
 
-      <div class="masthead-search">
-        <span class="search-icon" aria-hidden="true">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="11" cy="11" r="8"></circle>
-            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-          </svg>
-        </span>
-        <input type="text" id="searchInput" class="search-input" placeholder="Search opportunities by title, skills, or organizer...">
+      <nav class="view-tabs" role="tablist" aria-label="Views">
+        <button class="view-tab" role="tab" id="tabRadar" data-view="radar" aria-selected="true" aria-controls="viewRadar">
+          Radar <span class="tab-count" id="countRadar"></span>
+        </button>
+        <button class="view-tab" role="tab" id="tabPipeline" data-view="pipeline" aria-selected="false" aria-controls="viewPipeline">
+          Pipeline <span class="tab-count" id="countPipeline"></span>
+        </button>
+      </nav>
+
+      <div class="search">
+        <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input type="search" id="searchInput" placeholder="Search titles, organisers, skills…" aria-label="Search listings" autocomplete="off">
+        <kbd class="search-kbd" aria-hidden="true">/</kbd>
       </div>
 
-      <div class="masthead-actions">
-        <button id="digestBtn" class="btn btn-secondary btn-sm" title="View Today's Curated Opportunity Digest">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
-          </svg>
-          <span>TechHot Digest</span>
+      <div class="topbar-actions">
+        <button class="icon-btn" id="themeToggle" aria-label="Switch to dark mode" title="Toggle theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
         </button>
-
-        <button id="settingsBtn" class="btn btn-secondary btn-sm" title="Edit Profile & Preferences">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="4" y1="21" x2="4" y2="14"></line>
-            <line x1="4" y1="10" x2="4" y2="3"></line>
-            <line x1="12" y1="21" x2="12" y2="12"></line>
-            <line x1="12" y1="8" x2="12" y2="3"></line>
-            <line x1="20" y1="21" x2="20" y2="16"></line>
-            <line x1="20" y1="12" x2="20" y2="3"></line>
-            <line x1="1" y1="14" x2="7" y2="14"></line>
-            <line x1="9" y1="8" x2="15" y2="8"></line>
-            <line x1="17" y1="16" x2="23" y2="16"></line>
-          </svg>
-          <span>Preferences</span>
+        <button class="btn btn-ghost" id="digestBtn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 10h16M4 15h10M4 20h7"/></svg>
+          <span>Digest</span>
         </button>
-
-        <button id="scanBtn" class="btn btn-primary btn-sm">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21.5 2v6h-6"></path>
-            <path d="M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"></path>
-          </svg>
-          <span id="scanBtnText">Scan Sources</span>
+        <button class="btn btn-ghost" id="settingsBtn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>
+          <span>Profile &amp; CV</span>
+        </button>
+        <button class="btn btn-primary" id="scanBtn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></svg>
+          <span id="scanBtnText">Scan</span>
         </button>
       </div>
+    </div>
+    <div class="scan-progress" id="scanProgress" hidden>
+      <div class="scan-progress-bar" id="scanProgressBar"></div>
     </div>
   </header>
 
-  <!-- Main Application Container -->
-  <main class="app-container">
-    <!-- Left Main Feed Column -->
-    <section class="main-feed">
-      <div class="radar-header">
-        <h1 class="radar-title">TodayTech Radar</h1>
-        <p class="radar-subhead">Curated hackathons, fellowships, scholarships, and grants matching your profile.</p>
-        <p class="freshness-line" id="freshnessLine" aria-live="polite"></p>
-      </div>
-
-      <!-- Interactive Stats Strip (Filterable on click) -->
-      <div class="stats-strip" id="statsStrip" role="region" aria-label="Quick filters">
-        <button class="stat-chip active" id="chipTotal" data-status="radar" data-closing="false" title="Click to view all radar matches">
-          <span class="stat-number" id="statTotal">--</span>
-          <span class="stat-label">Active Matches</span>
-        </button>
-        <button class="stat-chip" id="chipClosing" data-status="radar" data-closing="true" title="Click to filter opportunities closing within 7 days">
-          <span class="stat-number" id="statClosing" style="color: var(--accent-terracotta-text);">--</span>
-          <span class="stat-label">Closing Soon (&lt;7d)</span>
-        </button>
-        <button class="stat-chip" id="chipSaved" data-status="saved" data-closing="false" title="Click to view saved opportunities">
-          <span class="stat-number" id="statSaved">--</span>
-          <span class="stat-label">Saved in Pipeline</span>
-        </button>
-        <button class="stat-chip" id="chipDrafting" data-status="in_progress" data-closing="false" title="Click to view drafted applications">
-          <span class="stat-number" id="statDrafting">--</span>
-          <span class="stat-label">Applications Prepared</span>
-        </button>
-      </div>
-
-      <!-- Filter Bar with Type & Timeframe Controls -->
-      <div class="filter-bar">
-        <div class="filter-pills" role="tablist">
-          <button class="pill-btn active" data-type="all">All Types</button>
-          <button class="pill-btn" data-type="fellowship">Fellowships</button>
-          <button class="pill-btn" data-type="hackathon">Hackathons</button>
-          <button class="pill-btn" data-type="scholarship">Scholarships</button>
-          <button class="pill-btn" data-type="grant">Grants</button>
-          <button class="pill-btn" data-type="internship">Internships</button>
-          <button class="pill-btn" data-type="ambassador">Ambassadors</button>
+  <main id="main">
+    <!-- ── Radar ─────────────────────────────────────────────────────── -->
+    <section class="view" id="viewRadar" role="tabpanel" aria-labelledby="tabRadar">
+      <div class="page-head">
+        <div class="page-head-text">
+          <h1 class="page-title">Your radar</h1>
+          <p class="freshness" id="freshnessLine" aria-live="polite"></p>
         </div>
+        <div class="stat-row" role="group" aria-label="Quick views">
+          <button class="stat" data-quick="all">
+            <span class="stat-num" id="statTotal">–</span><span class="stat-label">Open listings</span>
+          </button>
+          <button class="stat stat-urgent" data-quick="week">
+            <span class="stat-num" id="statClosing">–</span><span class="stat-label">Closing this week</span>
+          </button>
+          <button class="stat" data-quick="pipeline">
+            <span class="stat-num" id="statSaved">–</span><span class="stat-label">Saved</span>
+          </button>
+          <button class="stat" data-quick="pipeline">
+            <span class="stat-num" id="statDrafting">–</span><span class="stat-label">Drafting</span>
+          </button>
+        </div>
+      </div>
 
-        <div class="timeframe-group" role="tablist" aria-label="Filter by timeframe">
-          <span class="timeframe-label">Horizon:</span>
-          <div class="timeframe-pills">
-            <button class="time-btn active" data-timeframe="all">All Time</button>
-            <button class="time-btn" data-timeframe="day" title="Top picks &amp; closing in next 3 days">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
-              Today
-            </button>
-            <button class="time-btn" data-timeframe="week" title="Closing in next 7 days">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line><line x1="7" y1="15" x2="17" y2="15"></line></svg>
-              This Week
-            </button>
-            <button class="time-btn" data-timeframe="month" title="Closing in next 30 days">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line><path d="M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01"></path></svg>
-              This Month
+      <div class="radar-layout">
+        <aside class="filters" id="filters" aria-label="Filters">
+          <div class="filters-head">
+            <h2>Filters</h2>
+            <button class="link-btn" id="resetFilters" type="button">Reset</button>
+            <button class="icon-btn filters-close" id="filtersClose" type="button" aria-label="Close filters">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
             </button>
           </div>
-        </div>
-      </div>
 
-      <!-- Opportunity Cards Grid -->
-      <div class="cards-grid" id="cardsGrid">
-        <div style="padding: 32px; color: var(--text-muted);">Loading opportunities...</div>
+          <fieldset class="filter-group">
+            <legend>Closes within</legend>
+            <div class="chip-group" id="filterTimeframe">
+              <button type="button" class="chip" data-timeframe="all" aria-pressed="true">Any time</button>
+              <button type="button" class="chip" data-timeframe="day" aria-pressed="false">3 days</button>
+              <button type="button" class="chip" data-timeframe="week" aria-pressed="false">7 days</button>
+              <button type="button" class="chip" data-timeframe="month" aria-pressed="false">30 days</button>
+            </div>
+          </fieldset>
+          <fieldset class="filter-group"><legend>Type</legend><div class="check-list" id="filterType" data-facet="type"></div></fieldset>
+          <fieldset class="filter-group"><legend>Eligibility</legend><div class="check-list" id="filterVerdict" data-facet="verdict"></div></fieldset>
+          <fieldset class="filter-group"><legend>Format</legend><div class="check-list" id="filterMode" data-facet="mode"></div></fieldset>
+          <fieldset class="filter-group"><legend>Source</legend><div class="check-list" id="filterSource" data-facet="source"></div></fieldset>
+          <label class="switch">
+            <input type="checkbox" id="hideUnverified">
+            <span class="switch-track" aria-hidden="true"></span>
+            <span>Hide listings with unverified details</span>
+          </label>
+        </aside>
+        <div class="filters-scrim" id="filtersScrim" hidden></div>
+
+        <section class="feed" aria-label="Listings">
+          <div class="feed-head">
+            <button class="btn btn-ghost filters-toggle" id="filtersToggle" type="button">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
+              Filters <span class="badge" id="activeFilterCount" hidden></span>
+            </button>
+            <p class="result-count" id="resultCount" aria-live="polite"></p>
+            <div class="feed-controls">
+              <label class="select">
+                <span class="sr-only">Sort by</span>
+                <select id="sortSelect">
+                  <option value="match">Best match</option>
+                  <option value="deadline">Closing soonest</option>
+                  <option value="newest">Newest</option>
+                </select>
+              </label>
+              <div class="segmented" role="group" aria-label="Layout">
+                <button type="button" data-layout="grid" aria-pressed="true" aria-label="Grid view">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
+                </button>
+                <button type="button" data-layout="list" aria-pressed="false" aria-label="List view">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="cards" id="cards" data-layout="grid"></div>
+          <div class="feed-foot">
+            <button class="btn btn-ghost" id="loadMore" type="button" hidden>Show more</button>
+          </div>
+        </section>
       </div>
     </section>
 
-    <!-- Right Rail: Active Pipeline Column -->
-    <aside class="pipeline-column">
-      <div class="pipeline-card">
-        <h2 class="pipeline-title">Active Pipeline</h2>
-        <p class="pipeline-subhead">Opportunities saved for submission.</p>
-        
-        <div class="pipeline-list" id="pipelineList">
-          <!-- Rendered dynamically by dashboard.js -->
+    <!-- ── Pipeline ──────────────────────────────────────────────────── -->
+    <section class="view" id="viewPipeline" role="tabpanel" aria-labelledby="tabPipeline" hidden>
+      <div class="page-head">
+        <div class="page-head-text">
+          <h1 class="page-title">Pipeline</h1>
+          <p class="freshness">Drag cards between columns, or change the status on each card.</p>
         </div>
       </div>
-    </aside>
+      <div class="board" id="board"></div>
+    </section>
   </main>
 
-  <!-- Application Assistant Slide-Out Studio Drawer -->
-  <div class="drawer-backdrop" id="drawerBackdrop"></div>
-  <aside class="drawer" id="drawer">
-    <div class="drawer-header">
-      <div>
-        <span style="font-size: 11px; font-weight: 600; text-transform: uppercase; color: var(--text-muted); letter-spacing: 0.05em;">Application Assistant Studio</span>
-        <h2 class="drawer-title" id="drawerTitle">Opportunity Title</h2>
-      </div>
-      <button class="drawer-close" id="drawerClose" aria-label="Close Drawer">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <line x1="18" y1="6" x2="6" y2="18"></line>
-          <line x1="6" y1="6" x2="18" y2="18"></line>
-        </svg>
-      </button>
-    </div>
-
-    <div class="drawer-body" id="drawerContent">
-      <!-- Populated dynamically by openAssistant() -->
-    </div>
-
-    <div class="drawer-footer">
-      <span style="font-size: 12px; color: var(--text-muted);">Always review materials before submitting.</span>
-      <a href="#" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" id="applyExternalLink">
-        <span>Open Application Portal</span>
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <line x1="7" y1="17" x2="17" y2="7"></line>
-          <polyline points="7 7 17 7 17 17"></polyline>
-        </svg>
-      </a>
-    </div>
-  </aside>
-
-  <!-- Preferences & Profile Modal -->
-  <div class="modal-backdrop" id="settingsModalBackdrop">
-    <div class="modal" id="settingsModal">
-      <div class="modal-header">
-        <h2 class="modal-title">Radar Profile & Preferences</h2>
-        <button class="drawer-close" id="settingsModalClose" aria-label="Close Modal">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="18" y1="6" x2="6" y2="18"></line>
-            <line x1="6" y1="6" x2="18" y2="18"></line>
-          </svg>
+  <!-- ── Detail drawer ───────────────────────────────────────────────── -->
+  <div class="scrim" id="drawerScrim" hidden></div>
+  <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" hidden>
+    <header class="drawer-head">
+      <div class="drawer-head-top">
+        <div class="drawer-kicker" id="drawerKicker"></div>
+        <button class="icon-btn" type="button" data-action="close-drawer" aria-label="Close details">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
         </button>
       </div>
+      <h2 class="drawer-title" id="drawerTitle"></h2>
+      <p class="drawer-org" id="drawerOrg"></p>
+      <nav class="drawer-tabs" role="tablist" aria-label="Listing details">
+        <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
+        <button role="tab" data-tab="eligibility" aria-selected="false">Eligibility</button>
+        <button role="tab" data-tab="application" aria-selected="false">Application</button>
+        <button role="tab" data-tab="notes" aria-selected="false">Notes</button>
+      </nav>
+    </header>
+    <div class="drawer-body" id="drawerBody" role="tabpanel"></div>
+    <footer class="drawer-foot">
+      <label class="select select-sm">
+        <span class="sr-only">Pipeline status</span>
+        <select id="drawerStatus">
+          <option value="radar">Not tracking</option>
+          <option value="saved">Saved</option>
+          <option value="in_progress">Drafting</option>
+          <option value="applied">Submitted</option>
+          <option value="accepted">Accepted</option>
+          <option value="rejected">Not selected</option>
+          <option value="ignored">Hide from radar</option>
+        </select>
+      </label>
+      <a href="#" class="btn btn-primary" id="drawerApplyLink" target="_blank" rel="noopener noreferrer">
+        Open listing
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>
+      </a>
+    </footer>
+  </aside>
 
-      <div class="modal-body">
-        <form id="profileForm">
-          <div class="form-grid">
-            <div class="form-group">
-              <label for="profName" class="form-label">Full Name</label>
-              <input type="text" id="profName" class="form-input" placeholder="Your name">
-            </div>
-            <div class="form-group">
-              <label for="profCountry" class="form-label">Country</label>
-              <input type="text" id="profCountry" class="form-input" placeholder="e.g. Ghana">
-            </div>
+  <!-- ── Profile & CV ────────────────────────────────────────────────── -->
+  <div class="modal" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" hidden>
+    <div class="modal-card modal-wide">
+      <header class="modal-head">
+        <h2 id="settingsTitle">Profile &amp; CV</h2>
+        <button class="icon-btn" type="button" data-action="close-modal" aria-label="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <div class="modal-body settings-grid">
+        <form id="profileForm" class="profile-form" novalidate>
+          <h3 class="section-title">About you</h3>
+          <div class="form-row">
+            <label class="field"><span>Name</span><input id="profName" autocomplete="name"></label>
+            <label class="field"><span>Country</span><input id="profCountry" autocomplete="country-name" placeholder="e.g. Ghana"></label>
           </div>
-
-          <div class="form-grid">
-            <div class="form-group">
-              <label for="profUniversity" class="form-label">University / Institution</label>
-              <input type="text" id="profUniversity" class="form-input" placeholder="Your institution">
-            </div>
-            <div class="form-group">
-              <label for="profLevel" class="form-label">Education Level</label>
-              <select id="profLevel" class="form-input">
+          <label class="field"><span>Citizenship(s)</span><input id="profCitizenship" placeholder="Comma-separated, if different from country"></label>
+          <div class="form-row">
+            <label class="field"><span>University</span><input id="profUniversity" autocomplete="organization"></label>
+            <label class="field"><span>Field of study</span><input id="profField" placeholder="e.g. Computer Science"></label>
+          </div>
+          <div class="form-row">
+            <label class="field"><span>Level</span>
+              <select id="profLevel">
                 <option value="undergraduate">Undergraduate</option>
                 <option value="masters">Master's</option>
                 <option value="phd">PhD</option>
@@ -217,132 +240,73 @@
                 <option value="self-taught">Self-taught</option>
                 <option value="graduated">Graduated</option>
               </select>
-            </div>
+            </label>
+            <label class="field"><span>Year of study</span><input id="profYear" type="number" min="1" max="10"></label>
           </div>
-
-          <div class="form-group">
-            <label for="profField" class="form-label">Field of Study</label>
-            <input type="text" id="profField" class="form-input" placeholder="e.g. Computer Science">
-          </div>
-
-          <div class="form-group">
-            <label for="profSkills" class="form-label">Technical Skills (comma-separated)</label>
-            <input type="text" id="profSkills" class="form-input" placeholder="Python, JavaScript, React, PyTorch">
-          </div>
-
-          <div class="form-group">
-            <label for="profInterests" class="form-label">Interests & Causes (comma-separated)</label>
-            <input type="text" id="profInterests" class="form-input" placeholder="Open Source, AI, Climate Tech, Web3">
-          </div>
+          <label class="field"><span>Skills</span><input id="profSkills" placeholder="Python, React, PyTorch"></label>
+          <label class="field"><span>Interests</span><input id="profInterests" placeholder="Open source, AI, climate tech"></label>
+          <label class="field"><span>Causes</span><input id="profCauses" placeholder="Education access, health"></label>
+          <fieldset class="field">
+            <legend>Looking for</legend>
+            <div class="chip-group" id="profTypes"></div>
+          </fieldset>
+          <label class="field field-narrow"><span>Max application fee (USD)</span><input id="profFee" type="number" min="0" step="1"></label>
+          <p class="form-note">Saving rewrites <code>profile.yaml</code>; comments in that file are not kept.</p>
         </form>
-      </div>
 
-      <div class="modal-footer">
-        <button type="button" class="btn btn-secondary btn-sm" id="settingsCancelBtn">Cancel</button>
-        <button type="button" class="btn btn-primary btn-sm" id="settingsSaveBtn">Save Preferences</button>
+        <section class="cv-panel" aria-labelledby="cvTitle">
+          <h3 class="section-title" id="cvTitle">Your CV</h3>
+          <div id="cvBody"></div>
+          <p class="form-note">
+            Stored only on this computer (<code>data/cv/</code>). Its text is sent to your AI provider
+            once to pull out the facts used for scoring and drafts.
+          </p>
+        </section>
       </div>
+      <footer class="modal-foot">
+        <button class="btn btn-ghost" type="button" data-action="close-modal">Cancel</button>
+        <button class="btn btn-primary" type="button" id="saveProfileBtn">Save profile</button>
+      </footer>
     </div>
   </div>
 
-  <!-- TechHot Daily Digest Modal -->
-  <div class="modal-backdrop" id="digestModalBackdrop">
-    <div class="modal modal-lg" id="digestModal">
-      <div class="modal-header">
-        <div style="display: flex; align-items: center; gap: 12px;">
-          <div class="flame-icon-box">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"></path></svg>
-          </div>
-          <div>
-            <h2 class="modal-title">TechHot Opportunities Digest</h2>
-            <div class="modal-subhead" id="digestDateLabel">Curated daily briefing for high-impact opportunities</div>
-          </div>
+  <!-- ── Digest ──────────────────────────────────────────────────────── -->
+  <div class="modal" id="digestModal" role="dialog" aria-modal="true" aria-labelledby="digestTitle" hidden>
+    <div class="modal-card modal-wide">
+      <header class="modal-head">
+        <div>
+          <h2 id="digestTitle">Digest</h2>
+          <p class="modal-sub" id="digestDate"></p>
         </div>
-        <button class="drawer-close" id="digestModalClose" aria-label="Close Digest">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="18" y1="6" x2="6" y2="18"></line>
-            <line x1="6" y1="6" x2="18" y2="18"></line>
-          </svg>
+        <button class="icon-btn" type="button" data-action="close-modal" aria-label="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
         </button>
-      </div>
-
-      <!-- Digest Sub-header Toolbar -->
+      </header>
       <div class="digest-toolbar">
-        <div class="digest-timeframe-pills" role="tablist" aria-label="Digest Horizon">
-          <button class="digest-time-btn active" data-timeframe="day">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
-            Today
-          </button>
-          <button class="digest-time-btn" data-timeframe="week">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line><line x1="7" y1="15" x2="17" y2="15"></line></svg>
-            This Week
-          </button>
-          <button class="digest-time-btn" data-timeframe="month">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line><path d="M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01"></path></svg>
-            This Month
-          </button>
+        <div class="segmented segmented-text" role="group" aria-label="Digest horizon" id="digestRange">
+          <button type="button" data-range="day" aria-pressed="true">3 days</button>
+          <button type="button" data-range="week" aria-pressed="false">7 days</button>
+          <button type="button" data-range="month" aria-pressed="false">30 days</button>
         </div>
-        <div class="digest-toolbar-actions">
-          <button class="btn btn-secondary btn-sm" id="copyDigestBtn" title="Copy formatted markdown to clipboard">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-            </svg>
-            <span>Copy Markdown</span>
-          </button>
-          <button class="btn btn-secondary btn-sm" id="telegramDigestBtn" title="Dispatch this digest directly to Telegram">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="22" y1="2" x2="11" y2="13"></line>
-              <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
-            </svg>
-            <span id="telegramBtnText">Send to Telegram</span>
-          </button>
+        <div class="digest-actions">
+          <button class="btn btn-ghost btn-sm" type="button" id="copyDigestBtn">Copy as Markdown</button>
+          <button class="btn btn-ghost btn-sm" type="button" id="telegramDigestBtn">Send to Telegram</button>
         </div>
       </div>
-
-      <div class="modal-body digest-body" id="digestBody">
-        <div class="digest-sections-grid">
-          <!-- Closing Soon Column -->
-          <section class="digest-column">
-            <div class="digest-col-header">
-              <div class="digest-col-title-wrap">
-                <span class="digest-dot dot-urgent"></span>
-                <h3 class="digest-col-title">Closing Soon</h3>
-              </div>
-              <span class="digest-count-badge" id="digestClosingCount">0</span>
-            </div>
-            <div class="digest-cards-list" id="digestClosingList">
-              <!-- Dynamically populated -->
-            </div>
-          </section>
-
-          <!-- Hot Recommendations Column -->
-          <section class="digest-column">
-            <div class="digest-col-header">
-              <div class="digest-col-title-wrap">
-                <span class="digest-dot dot-hot"></span>
-                <h3 class="digest-col-title">TechHot Top Picks</h3>
-              </div>
-              <span class="digest-count-badge" id="digestHotCount">0</span>
-            </div>
-            <div class="digest-cards-list" id="digestHotList">
-              <!-- Dynamically populated -->
-            </div>
-          </section>
-        </div>
-      </div>
-
-      <div class="modal-footer">
-        <span style="font-size: 12.5px; color: var(--text-muted); margin-right: auto;">
-          Click any card to inspect or prepare draft materials.
-        </span>
-        <button type="button" class="btn btn-secondary btn-sm" id="digestCloseBtn">Close</button>
+      <div class="modal-body digest-grid">
+        <section>
+          <h3 class="section-title"><span class="dot dot-urgent"></span>Closing soon <span class="count" id="digestClosingCount"></span></h3>
+          <div class="digest-list" id="digestClosing"></div>
+        </section>
+        <section>
+          <h3 class="section-title"><span class="dot dot-hot"></span>Top picks <span class="count" id="digestHotCount"></span></h3>
+          <div class="digest-list" id="digestHot"></div>
+        </section>
       </div>
     </div>
   </div>
 
-  <!-- Toast Notification Container -->
-  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
-
+  <div class="toasts" id="toasts" aria-live="polite"></div>
   <script src="/static/js/dashboard.js"></script>
 </body>
 </html>
