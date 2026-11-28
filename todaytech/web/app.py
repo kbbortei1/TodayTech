@@ -6,13 +6,14 @@ Provides REST APIs and serves the editorial web interface.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import structlog
 import yaml
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -39,9 +40,26 @@ STATIC_DIR = BASE_DIR / "static"
 TEMPLATES_DIR = BASE_DIR / "templates"
 
 
+# Pipeline states the dashboard uses (kanban: Saved → Drafting → Submitted → result).
+USER_STATUSES = (
+    "radar",
+    "saved",
+    "in_progress",
+    "applied",
+    "accepted",
+    "rejected",
+    "ignored",
+)
+PIPELINE_STATUSES = ("saved", "in_progress", "drafting", "applied", "accepted", "rejected")
+
+
 class StateUpdateRequest(BaseModel):
     status: str
     notes: str = ""
+
+
+class NotesUpdateRequest(BaseModel):
+    notes: str
 
 
 class ProfileUpdateRequest(BaseModel):
@@ -137,119 +155,59 @@ def create_app() -> FastAPI:
 
     @app.get("/api/opportunities")
     async def list_opportunities(
-        type: str | None = Query(None),
-        status: str | None = Query("radar"),  # radar, saved, in_progress, applied, all
+        response: Response,
+        type: str | None = Query(None),  # one type, or comma-separated types
+        status: str | None = Query("radar"),  # radar, pipeline, saved, in_progress, applied, all
         query: str | None = Query(None),
         min_score: int = Query(0),
         closing_soon: bool = Query(False),
         timeframe: str | None = Query(None),  # day, week, month, all
+        verdict: str | None = Query(None),  # comma-separated eligibility verdicts
+        mode: str | None = Query(None),  # comma-separated: online, in-person, hybrid, unspecified
+        source: str | None = Query(None),  # comma-separated source names
+        hide_unverified: bool = Query(False),
+        sort: str = Query("match"),  # match, deadline, newest
+        limit: int = Query(100, ge=1, le=500),
+        offset: int = Query(0, ge=0),
     ) -> list[dict[str, Any]]:
+        filters = _Filters.parse(
+            type=type,
+            status=status,
+            query=query,
+            min_score=min_score,
+            closing_soon=closing_soon,
+            timeframe=timeframe,
+            verdict=verdict,
+            mode=mode,
+            source=source,
+            hide_unverified=hide_unverified,
+        )
+        opps, user_states = await _load_listings()
+        matching = [o for o in opps if filters.matches(o, user_states.get(o.external_id, "radar"))]
+        _sort_listings(matching, sort)
+        response.headers["X-Total-Count"] = str(len(matching))
         today = date.today()
-        # Every term must appear somewhere in the searchable fields ("google code" matches
-        # "Google Summer of Code"). Filters run over all rows; the result cap applies after.
-        terms = query.lower().split() if query else []
-        async with get_session() as session:
-            opps = await get_opportunities(
-                session, type_filter=type, min_score=min_score, limit=None, include_inactive=True
-            )
+        return [
+            _listing_json(o, user_states.get(o.external_id, "radar"), today)
+            for o in matching[offset : offset + limit]
+        ]
 
-            user_states_stmt = select(UserStateRow)
-            res = await session.execute(user_states_stmt)
-            user_states = {row.opportunity_id: row.status for row in res.scalars().all()}
-
-        results = []
-        for opp in opps:
-            if opp.is_scam:
-                continue
-
-            opp_status = user_states.get(opp.external_id, "radar")
-
-            # The radar is for listings you can still act on; saved items stay visible
-            # in the pipeline after they close so you can see what happened.
-            if status == "radar" and opp.status != "active":
-                continue
-
-            # Status filter
-            if (
-                status == "saved"
-                and opp_status != "saved"
-                or status in ("in_progress", "drafting")
-                and opp_status not in ("drafting", "in_progress")
-                or status == "applied"
-                and opp_status != "applied"
-                or status == "pipeline"
-                and opp_status not in ("saved", "in_progress", "drafting", "applied")
-                or status == "radar"
-                and opp_status == "ignored"
+    @app.get("/api/facets")
+    async def get_facets(status: str = Query("radar")) -> dict[str, Any]:
+        """Counts per type, verdict, format and source, for the filter sidebar."""
+        filters = _Filters.parse(status=status)
+        opps, user_states = await _load_listings()
+        visible = [o for o in opps if filters.matches(o, user_states.get(o.external_id, "radar"))]
+        counts: dict[str, dict[str, int]] = {"type": {}, "verdict": {}, "mode": {}, "source": {}}
+        for o in visible:
+            for key, value in (
+                ("type", o.type),
+                ("verdict", o.eligibility_verdict),
+                ("mode", _mode_key(o.mode)),
+                ("source", _source_key(o.source_name)),
             ):
-                continue
-
-            # Closing soon filter
-            if closing_soon:
-                if (
-                    not opp.deadline
-                    or (opp.deadline - today) > timedelta(days=7)
-                    or opp.deadline < today
-                ):
-                    continue
-
-            # Timeframe filter: closing within the next 3 / 7 / 30 days (never past ones).
-            horizon = _TIMEFRAME_DAYS.get(timeframe or "")
-            if horizon is not None:
-                if not opp.deadline or not 0 <= (opp.deadline - today).days <= horizon:
-                    continue
-
-            # Query search
-            if terms:
-                combined = " ".join(
-                    field or ""
-                    for field in (
-                        opp.title,
-                        opp.type,
-                        opp.organizer,
-                        opp.location,
-                        opp.mode,
-                        opp.field_required,
-                        opp.reward,
-                        opp.eligibility_text,
-                        opp.source_name,
-                        opp.fit_reason,
-                    )
-                ).lower()
-                if not all(term in combined for term in terms):
-                    continue
-
-            days_left = (opp.deadline - today).days if opp.deadline else None
-
-            results.append(
-                {
-                    "id": opp.external_id,
-                    "title": opp.title,
-                    "type": opp.type,
-                    "organizer": opp.organizer or "Independent",
-                    "deadline": opp.deadline.isoformat() if opp.deadline else None,
-                    "days_left": days_left,
-                    "mode": opp.mode or "Online",
-                    "location": opp.location or "Global",
-                    "cost": opp.cost,
-                    "reward": opp.reward,
-                    "eligibility_verdict": opp.eligibility_verdict,
-                    "eligibility_reason": opp.eligibility_reason,
-                    "fit_score": opp.fit_score,
-                    "fit_reason": opp.fit_reason,
-                    "application_url": opp.application_url or opp.source_url,
-                    "source_name": opp.source_name,
-                    "status": opp_status,
-                    "listing_status": opp.status,
-                    "details_extracted": opp.extraction_ok,
-                    "first_seen": _iso(opp.first_seen),
-                    "last_seen": _iso(opp.last_seen),
-                }
-            )
-            if len(results) >= 100:
-                break
-
-        return results
+                counts[key][value] = counts[key].get(value, 0) + 1
+        return {"total": len(visible), **counts}
 
     @app.get("/api/opportunity/{external_id}")
     async def get_opportunity(external_id: str) -> dict[str, Any]:
@@ -288,6 +246,9 @@ def create_app() -> FastAPI:
             "fit_score": opp.fit_score,
             "fit_reason": opp.fit_reason,
             "application_url": opp.application_url or opp.source_url,
+            "countries_allowed": _json_list(opp.countries_allowed),
+            "level_required": opp.level_required,
+            "field_required": opp.field_required,
             "source_name": opp.source_name,
             "listing_status": opp.status,
             "details_extracted": opp.extraction_ok,
@@ -303,6 +264,8 @@ def create_app() -> FastAPI:
     async def update_opportunity_state(
         external_id: str, body: StateUpdateRequest
     ) -> dict[str, Any]:
+        if body.status not in USER_STATUSES and body.status != "drafting":
+            raise HTTPException(status_code=422, detail=f"Unknown status {body.status!r}")
         async with get_session() as session:
             opp = await get_opportunity_by_id(session, external_id)
             if not opp:
@@ -310,6 +273,26 @@ def create_app() -> FastAPI:
             row = await set_user_state(session, external_id, body.status, notes=body.notes)
             await session.commit()
             return {"status": row.status, "opportunity_id": external_id}
+
+    @app.post("/api/opportunity/{external_id}/notes")
+    async def update_opportunity_notes(
+        external_id: str, body: NotesUpdateRequest
+    ) -> dict[str, Any]:
+        """Replace the notes for a listing (an empty string clears them)."""
+        async with get_session() as session:
+            if not await get_opportunity_by_id(session, external_id):
+                raise HTTPException(status_code=404, detail="Opportunity not found")
+            row = (
+                await session.execute(
+                    select(UserStateRow).where(UserStateRow.opportunity_id == external_id)
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                row = UserStateRow(opportunity_id=external_id, status="radar", notes="")
+                session.add(row)
+            row.notes = body.notes[:20_000]
+            await session.commit()
+        return {"success": True}
 
     @app.post("/api/opportunity/{external_id}/apply")
     async def trigger_apply_assistant(external_id: str) -> dict[str, Any]:
@@ -610,6 +593,181 @@ def create_app() -> FastAPI:
 
 
 _TIMEFRAME_DAYS = {"day": 3, "week": 7, "month": 30}
+
+
+def _csv(value: str | None) -> set[str]:
+    return {v.strip().lower() for v in (value or "").split(",") if v.strip()}
+
+
+def _mode_key(mode: str | None) -> str:
+    """Collapse the free-text modes sources and the LLM produce into four buckets."""
+    m = (mode or "").lower()
+    if "hybrid" in m:
+        return "hybrid"
+    if any(w in m for w in ("online", "virtual", "remote", "digital")):
+        return "online"
+    if any(w in m for w in ("person", "physical", "onsite", "on-site")):
+        return "in-person"
+    return "unspecified"
+
+
+def _source_key(source: str | None) -> str:
+    """Group "rss:Feed Name" sources under their feed name; keep others as is."""
+    name = source or "unknown"
+    return name.split(":", 1)[1].strip() if name.startswith("rss:") else name
+
+
+def _json_list(raw: str | None) -> list[str]:
+    try:
+        value = json.loads(raw or "[]")
+    except ValueError:
+        return []
+    return [str(v) for v in value] if isinstance(value, list) else []
+
+
+@dataclass
+class _Filters:
+    """The listing filters, shared by /api/opportunities and /api/facets."""
+
+    types: set[str]
+    status: str
+    terms: list[str]
+    min_score: int
+    closing_soon: bool
+    horizon: int | None
+    verdicts: set[str]
+    modes: set[str]
+    sources: set[str]
+    hide_unverified: bool
+    today: date
+
+    @classmethod
+    def parse(
+        cls,
+        *,
+        type: str | None = None,
+        status: str | None = "radar",
+        query: str | None = None,
+        min_score: int = 0,
+        closing_soon: bool = False,
+        timeframe: str | None = None,
+        verdict: str | None = None,
+        mode: str | None = None,
+        source: str | None = None,
+        hide_unverified: bool = False,
+    ) -> _Filters:
+        return cls(
+            types=_csv(type),
+            status=status or "radar",
+            terms=(query or "").lower().split(),
+            min_score=min_score,
+            closing_soon=closing_soon,
+            horizon=_TIMEFRAME_DAYS.get(timeframe or ""),
+            verdicts=_csv(verdict),
+            modes=_csv(mode),
+            sources=_csv(source),
+            hide_unverified=hide_unverified,
+            today=date.today(),
+        )
+
+    def matches(self, opp: Any, user_status: str) -> bool:
+        if opp.is_scam:
+            return False
+        if not self._status_ok(opp, user_status):
+            return False
+        if self.types and opp.type.lower() not in self.types:
+            return False
+        if opp.fit_score < self.min_score:
+            return False
+        days = (opp.deadline - self.today).days if opp.deadline else None
+        if self.closing_soon and (days is None or not 0 <= days <= 7):
+            return False
+        if self.horizon is not None and (days is None or not 0 <= days <= self.horizon):
+            return False
+        if self.verdicts and opp.eligibility_verdict.lower() not in self.verdicts:
+            return False
+        if self.modes and _mode_key(opp.mode) not in self.modes:
+            return False
+        if self.sources and _source_key(opp.source_name).lower() not in self.sources:
+            return False
+        if self.hide_unverified and not opp.extraction_ok:
+            return False
+        if self.terms:
+            # Every term must appear somewhere ("google code" matches "Google Summer of Code").
+            haystack = " ".join(
+                f or ""
+                for f in (
+                    opp.title,
+                    opp.type,
+                    opp.organizer,
+                    opp.location,
+                    opp.mode,
+                    opp.field_required,
+                    opp.reward,
+                    opp.eligibility_text,
+                    opp.source_name,
+                    opp.fit_reason,
+                )
+            ).lower()
+            if not all(t in haystack for t in self.terms):
+                return False
+        return True
+
+    def _status_ok(self, opp: Any, user_status: str) -> bool:
+        s = self.status
+        if s == "all":
+            return True
+        if s == "radar":
+            # Listings you can still act on; closed saved items live in the pipeline.
+            return opp.status == "active" and user_status != "ignored"
+        if s == "pipeline":
+            return user_status in PIPELINE_STATUSES
+        if s in ("in_progress", "drafting"):
+            return user_status in ("in_progress", "drafting")
+        return user_status == s
+
+
+async def _load_listings() -> tuple[list[Any], dict[str, str]]:
+    async with get_session() as session:
+        opps = await get_opportunities(session, limit=None, include_inactive=True)
+        states = (await session.execute(select(UserStateRow))).scalars().all()
+    return opps, {row.opportunity_id: row.status for row in states}
+
+
+def _sort_listings(opps: list[Any], sort: str) -> None:
+    if sort == "deadline":  # soonest first; listings without a deadline last
+        opps.sort(key=lambda o: (o.deadline is None, o.deadline or date.max, -o.fit_score))
+    elif sort == "newest":
+        opps.sort(key=lambda o: o.first_seen or datetime.min, reverse=True)
+    else:
+        opps.sort(key=lambda o: o.fit_score, reverse=True)
+
+
+def _listing_json(opp: Any, user_status: str, today: date) -> dict[str, Any]:
+    return {
+        "id": opp.external_id,
+        "title": opp.title,
+        "type": opp.type,
+        "organizer": opp.organizer or "",
+        "deadline": opp.deadline.isoformat() if opp.deadline else None,
+        "days_left": (opp.deadline - today).days if opp.deadline else None,
+        "mode": _mode_key(opp.mode),
+        "location": opp.location or "",
+        "cost": opp.cost,
+        "reward": opp.reward,
+        "eligibility_verdict": opp.eligibility_verdict,
+        "eligibility_reason": opp.eligibility_reason,
+        "fit_score": opp.fit_score,
+        "fit_reason": opp.fit_reason,
+        "application_url": opp.application_url or opp.source_url,
+        "source_name": _source_key(opp.source_name),
+        "status": user_status,
+        "listing_status": opp.status,
+        "details_extracted": opp.extraction_ok,
+        "first_seen": _iso(opp.first_seen),
+        "last_seen": _iso(opp.last_seen),
+    }
+
 
 # One scan at a time per server process; the UI polls /api/scan/status.
 scan_state: dict[str, Any] = {

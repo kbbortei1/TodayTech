@@ -26,15 +26,22 @@ def _sample_rows() -> list[dict[str, Any]]:
             "deadline": today + timedelta(days=days) if days is not None else None,
             "fit_score": extra.pop("fit_score", 70),
             "eligibility_verdict": extra.pop("verdict", "Eligible"),
-            "source_name": "test-fixture",
+            "source_name": extra.pop("source_name", "test-fixture"),
             **extra,
         }
 
     return [
-        row("t-gsoc", "Google Summer of Code Test Mentee Program", "fellowship", 45),
-        row("t-hack", "Test AI Hackathon", "hackathon", 2, fit_score=90),
+        row("t-gsoc", "Google Summer of Code Test Mentee Program", "fellowship", 45, mode="Online"),
+        row("t-hack", "Test AI Hackathon", "hackathon", 2, fit_score=90, mode="in person"),
         row("t-grant", "Test Open Source Grant", "grant", 6),
-        row("t-amb", "Test Campus Experts Student Ambassador Program", "ambassador", None),
+        row(
+            "t-amb",
+            "Test Campus Experts Student Ambassador Program",
+            "ambassador",
+            None,
+            extraction_ok=False,
+            source_name="rss:Opportunity Desk",
+        ),
         row("t-old", "Closed Test Scholarship", "scholarship", -5, fit_score=99),
         row("t-ne", "Restricted Test Fellowship", "fellowship", 10, verdict="Not eligible"),
     ]
@@ -149,3 +156,51 @@ async def test_scan_runs_one_at_a_time(client, monkeypatch):
     status = (await client.get("/api/scan/status")).json()
     assert started == [True]
     assert status["running"] is False and status["result"]["items_new"] == 2
+
+
+async def test_sorting_and_paging(client):
+    res = await client.get("/api/opportunities", params={"sort": "deadline", "limit": 2})
+    assert [i["id"] for i in res.json()] == ["t-hack", "t-grant"]
+    assert res.headers["x-total-count"] == "5"
+    page2 = await client.get(
+        "/api/opportunities", params={"sort": "deadline", "limit": 2, "offset": 2}
+    )
+    assert [i["id"] for i in page2.json()] == ["t-ne", "t-gsoc"]
+    last = await client.get("/api/opportunities", params={"sort": "deadline", "offset": 4})
+    assert [i["id"] for i in last.json()] == ["t-amb"]  # no deadline sorts last
+
+
+async def test_sidebar_filters(client):
+    assert await _ids(client, verdict="eligible,likely") == ["t-hack", "t-gsoc", "t-grant", "t-amb"]
+    assert await _ids(client, mode="in-person") == ["t-hack"]
+    assert await _ids(client, mode="online") == ["t-gsoc"]
+    assert "t-amb" not in await _ids(client, hide_unverified="true")
+    assert await _ids(client, source="Opportunity Desk") == ["t-amb"]
+    assert set(await _ids(client, type="grant,ambassador")) == {"t-grant", "t-amb"}
+
+
+async def test_facets_match_the_radar(client):
+    data = (await client.get("/api/facets")).json()
+    assert data["total"] == 5
+    assert data["type"]["fellowship"] == 2
+    assert data["mode"] == {"online": 1, "in-person": 1, "unspecified": 3}
+    assert data["source"]["Opportunity Desk"] == 1
+    assert data["verdict"]["Not eligible"] == 1
+
+
+async def test_notes_can_be_set_and_cleared(client):
+    await client.post("/api/opportunity/t-gsoc/notes", json={"notes": "Ask Dr. K for a reference"})
+    assert (await client.get("/api/opportunity/t-gsoc")).json()[
+        "notes"
+    ] == "Ask Dr. K for a reference"
+    await client.post("/api/opportunity/t-gsoc/notes", json={"notes": ""})
+    assert (await client.get("/api/opportunity/t-gsoc")).json()["notes"] == ""
+
+
+async def test_kanban_statuses(client):
+    for status in ("saved", "in_progress", "applied", "accepted", "rejected"):
+        res = await client.post("/api/opportunity/t-grant/state", json={"status": status})
+        assert res.status_code == 200
+        assert "t-grant" in await _ids(client, status="pipeline")
+    bad = await client.post("/api/opportunity/t-grant/state", json={"status": "hacked"})
+    assert bad.status_code == 422
