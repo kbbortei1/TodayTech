@@ -176,3 +176,51 @@ async def test_rescore_uses_the_current_profile_without_touching_last_seen(tmp_p
         row = (await session.execute(OpportunityRow.__table__.select())).first()
     assert row.eligibility_verdict == "Not eligible"
     assert row.last_seen == seen_before
+
+
+class DownLLM:
+    """Every AI call fails, as when the free-tier quota is used up."""
+
+    async def generate_json(self, prompt, *, system=""):
+        raise RuntimeError("All LLM providers failed. gemini: HTTP 429")
+
+
+async def test_quota_failure_keeps_the_earlier_verdict():
+    row = _row(
+        countries_allowed="[]",
+        eligibility_text="Open to undergraduate students in any field who are 18 or older.",
+        eligibility_verdict="Likely",
+        eligibility_reason="Vague but fits",
+    )
+    item = {"external_id": "known1", "title": "Known Fellowship"}
+    opp, _, _ = await _evaluate_item(
+        item, UserProfile(country="Ghana"), DownLLM(), TODAY, known=row
+    )
+    assert opp.eligibility_verdict.value == "Likely"
+    assert opp.eligibility_reason.startswith("Vague but fits (from the previous check")
+
+    # Failing again doesn't stack the note.
+    row.eligibility_reason = opp.eligibility_reason
+    opp, _, _ = await _evaluate_item(
+        item, UserProfile(country="Ghana"), DownLLM(), TODAY, known=row
+    )
+    assert opp.eligibility_reason.count("previous check") == 1
+
+
+async def test_quota_failure_does_not_keep_an_old_rule_rejection():
+    # Old country rule rejected "Africa" for a Ghanaian; the new rules let them in, and the
+    # failed AI check must not bring the wrong rejection back.
+    row = _row(
+        countries_allowed='["Africa"]',
+        eligibility_text="Open to African undergraduates studying any STEM subject at university.",
+        eligibility_verdict="Not eligible",
+        eligibility_reason="Restricted to Africa; your country/citizenship: Ghana",
+    )
+    opp, _, _ = await _evaluate_item(
+        {"external_id": "known1", "title": "Known Fellowship"},
+        UserProfile(country="Ghana"),
+        DownLLM(),
+        TODAY,
+        known=row,
+    )
+    assert opp.eligibility_verdict.value == "Check"

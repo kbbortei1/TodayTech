@@ -31,7 +31,11 @@ from todaytech.core.database import (
     upsert_opportunity,
 )
 from todaytech.core.dates import parse_date
-from todaytech.core.eligibility import check_eligibility, rule_check
+from todaytech.core.eligibility import (
+    LLM_UNAVAILABLE_REASON,
+    check_eligibility,
+    rule_check,
+)
 from todaytech.core.llm import LLMClient, NotAnObjectError, create_llm_client_from_settings
 from todaytech.core.models import EligibilityVerdict, Opportunity, OpportunityType, UserProfile
 from todaytech.core.scam_filter import check_scam
@@ -541,6 +545,8 @@ async def _evaluate_item(
         )
     else:
         verdict, reason = await check_eligibility(opp, profile, llm)
+        if reason == LLM_UNAVAILABLE_REASON and known is not None:
+            verdict, reason = _prior_verdict(known) or (verdict, reason)
     opp.eligibility_verdict = verdict
     opp.eligibility_reason = reason
 
@@ -553,6 +559,31 @@ async def _evaluate_item(
         )
 
     return opp, extracted_ok, extracted.get("external_id", "")
+
+
+# Reasons written by rules that have since been rewritten (country and level checks).
+# Those are re-derived from the current rules, so an old "Not eligible" from them is
+# never carried forward.
+_RULE_REASON_PREFIXES = ("Restricted to ", "Requires ", "Only open to applicants from ")
+_CARRIED_OVER = " (from the previous check; couldn't re-check just now)"
+
+
+def _prior_verdict(known: OpportunityRow) -> tuple[EligibilityVerdict, str] | None:
+    """The listing's earlier verdict, to keep when the AI check couldn't run this time.
+
+    A quota error must not erase a judgement made when the AI was available.
+    """
+    reason = known.eligibility_reason or ""
+    if not reason or reason == LLM_UNAVAILABLE_REASON:
+        return None
+    try:
+        verdict = EligibilityVerdict(known.eligibility_verdict)
+    except ValueError:
+        return None
+    if verdict == EligibilityVerdict.NOT_ELIGIBLE and reason.startswith(_RULE_REASON_PREFIXES):
+        return None
+    base = reason.split(_CARRIED_OVER)[0]  # don't stack the note on repeated failures
+    return verdict, base + _CARRIED_OVER
 
 
 REUSE_EXTRACTION_DAYS = 7
