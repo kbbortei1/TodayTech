@@ -5,13 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>TodayTech — Opportunity Radar</title>
   <meta name="description" content="Your personal radar for hackathons, fellowships, scholarships, internships and grants you can actually apply for.">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="light">
   <script>
-    // Apply the saved or system theme before first paint (no flash).
+    // Light by default; dark only if you picked it with the toggle (applied before first paint).
     (function () {
-      var saved = localStorage.getItem('tt-theme');
-      var dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
-      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+      document.documentElement.dataset.theme =
+        localStorage.getItem('tt-theme') === 'dark' ? 'dark' : 'light';
     })();
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -73,7 +72,8 @@
     <section class="view" id="viewRadar" role="tabpanel" aria-labelledby="tabRadar">
       <div class="page-head">
         <div class="page-head-text">
-          <h1 class="page-title">Your radar</h1>
+          <h1 class="page-title">TodayTech Radar</h1>
+          <p class="page-sub">Hackathons, fellowships, scholarships and grants that match your profile.</p>
           <p class="freshness" id="freshnessLine" aria-live="polite"></p>
         </div>
         <div class="stat-row" role="group" aria-label="Quick views">
@@ -92,69 +92,110 @@
         </div>
       </div>
 
-      <div class="radar-layout">
-        <aside class="filters" id="filters" aria-label="Filters">
-          <div class="filters-head">
-            <h2>Filters</h2>
-            <button class="link-btn" id="resetFilters" type="button">Reset</button>
-            <button class="icon-btn filters-close" id="filtersClose" type="button" aria-label="Close filters">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      <div class="filterbar" id="filters" role="toolbar" aria-label="Filters">
+        <div class="fpanel-scrim" id="fpanelScrim" hidden></div>
+        <div class="filterbar-scroll">
+          <button type="button" class="fchip fchip-toggle" id="fitProfileBtn" aria-pressed="true"
+                  title="Hide listings you're not eligible for and types you don't follow">
+            <svg class="tick" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
+            <span>Fits my profile</span>
+          </button>
+          <span class="filterbar-sep" aria-hidden="true"></span>
+          <div class="fmenu" data-menu="timeframe">
+            <button type="button" class="fchip" data-menu-btn="timeframe" aria-haspopup="true" aria-expanded="false">
+              <span>Closes</span><span class="fchip-value" id="val-timeframe"></span><svg class="caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
             </button>
-          </div>
-
-          <fieldset class="filter-group">
-            <legend>Closes within</legend>
-            <div class="chip-group" id="filterTimeframe">
-              <button type="button" class="chip" data-timeframe="all" aria-pressed="true">Any time</button>
-              <button type="button" class="chip" data-timeframe="day" aria-pressed="false">3 days</button>
-              <button type="button" class="chip" data-timeframe="week" aria-pressed="false">7 days</button>
-              <button type="button" class="chip" data-timeframe="month" aria-pressed="false">30 days</button>
-            </div>
-          </fieldset>
-          <fieldset class="filter-group"><legend>Type</legend><div class="check-list" id="filterType" data-facet="type"></div></fieldset>
-          <fieldset class="filter-group"><legend>Eligibility</legend><div class="check-list" id="filterVerdict" data-facet="verdict"></div></fieldset>
-          <fieldset class="filter-group"><legend>Format</legend><div class="check-list" id="filterMode" data-facet="mode"></div></fieldset>
-          <fieldset class="filter-group"><legend>Source</legend><div class="check-list" id="filterSource" data-facet="source"></div></fieldset>
-          <label class="switch">
-            <input type="checkbox" id="hideUnverified">
-            <span class="switch-track" aria-hidden="true"></span>
-            <span>Hide listings with unverified details</span>
-          </label>
-        </aside>
-        <div class="filters-scrim" id="filtersScrim" hidden></div>
-
-        <section class="feed" aria-label="Listings">
-          <div class="feed-head">
-            <button class="btn btn-ghost filters-toggle" id="filtersToggle" type="button">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
-              Filters <span class="badge" id="activeFilterCount" hidden></span>
-            </button>
-            <p class="result-count" id="resultCount" aria-live="polite"></p>
-            <div class="feed-controls">
-              <label class="select">
-                <span class="sr-only">Sort by</span>
-                <select id="sortSelect">
-                  <option value="match">Best match</option>
-                  <option value="deadline">Closing soonest</option>
-                  <option value="newest">Newest</option>
-                </select>
-              </label>
-              <div class="segmented" role="group" aria-label="Layout">
-                <button type="button" data-layout="grid" aria-pressed="true" aria-label="Grid view">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
-                </button>
-                <button type="button" data-layout="list" aria-pressed="false" aria-label="List view">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
-                </button>
+            <div class="fpanel" id="panel-timeframe" role="dialog" aria-label="Closes within" hidden>
+              <div class="fpanel-head"><strong>Closes within</strong><button type="button" class="link-btn" data-clear="timeframe">Clear</button></div>
+              <div class="option-list" id="filterTimeframe">
+                <button type="button" class="chip" data-timeframe="all" aria-pressed="true">Any time</button>
+                <button type="button" class="chip" data-timeframe="day" aria-pressed="false">Next 3 days</button>
+                <button type="button" class="chip" data-timeframe="week" aria-pressed="false">Next 7 days</button>
+                <button type="button" class="chip" data-timeframe="month" aria-pressed="false">Next 30 days</button>
               </div>
             </div>
           </div>
-          <div class="cards" id="cards" data-layout="grid"></div>
-          <div class="feed-foot">
-            <button class="btn btn-ghost" id="loadMore" type="button" hidden>Show more</button>
+          <div class="fmenu" data-menu="type">
+            <button type="button" class="fchip" data-menu-btn="type" aria-haspopup="true" aria-expanded="false">
+              <span>Type</span><span class="fchip-value" id="val-type"></span><svg class="caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+            </button>
+            <div class="fpanel" id="panel-type" role="dialog" aria-label="Opportunity type" hidden>
+              <div class="fpanel-head"><strong>Opportunity type</strong><button type="button" class="link-btn" data-clear="type">Clear</button></div>
+              <div class="check-list" id="filterType" data-facet="type"></div>
+            </div>
           </div>
-        </section>
+          <div class="fmenu" data-menu="verdict">
+            <button type="button" class="fchip" data-menu-btn="verdict" aria-haspopup="true" aria-expanded="false">
+              <span>Eligibility</span><span class="fchip-value" id="val-verdict"></span><svg class="caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+            </button>
+            <div class="fpanel" id="panel-verdict" role="dialog" aria-label="Eligibility" hidden>
+              <div class="fpanel-head"><strong>Eligibility</strong><button type="button" class="link-btn" data-clear="verdict">Clear</button></div>
+              <div class="check-list" id="filterVerdict" data-facet="verdict"></div>
+            </div>
+          </div>
+          <div class="fmenu" data-menu="mode">
+            <button type="button" class="fchip" data-menu-btn="mode" aria-haspopup="true" aria-expanded="false">
+              <span>Format</span><span class="fchip-value" id="val-mode"></span><svg class="caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+            </button>
+            <div class="fpanel" id="panel-mode" role="dialog" aria-label="Format" hidden>
+              <div class="fpanel-head"><strong>Format</strong><button type="button" class="link-btn" data-clear="mode">Clear</button></div>
+              <div class="check-list" id="filterMode" data-facet="mode"></div>
+            </div>
+          </div>
+          <div class="fmenu" data-menu="source">
+            <button type="button" class="fchip" data-menu-btn="source" aria-haspopup="true" aria-expanded="false">
+              <span>Source</span><span class="fchip-value" id="val-source"></span><svg class="caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+            </button>
+            <div class="fpanel" id="panel-source" role="dialog" aria-label="Source" hidden>
+              <div class="fpanel-head"><strong>Source</strong><button type="button" class="link-btn" data-clear="source">Clear</button></div>
+              <input type="search" class="fpanel-search" id="sourceSearch" placeholder="Find a source…" aria-label="Find a source" autocomplete="off">
+              <div class="check-list scroll" id="filterSource" data-facet="source"></div>
+            </div>
+          </div>
+          <div class="fmenu" data-menu="more">
+            <button type="button" class="fchip" data-menu-btn="more" aria-haspopup="true" aria-expanded="false">
+              <span>More</span><span class="fchip-value" id="val-more"></span><svg class="caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+            </button>
+            <div class="fpanel" id="panel-more" role="dialog" aria-label="More filters" hidden>
+              <div class="fpanel-head"><strong>More filters</strong><button type="button" class="link-btn" data-clear="more">Clear</button></div>
+              <label class="check">
+                <input type="checkbox" id="hideUnverified">
+                <span class="label">Hide listings with unverified details</span>
+              </label>
+              <p class="filter-note" id="hiddenNote" aria-live="polite"></p>
+            </div>
+          </div>
+        </div>
+        <div class="filterbar-end">
+          <label class="select">
+            <span class="sr-only">Sort by</span>
+            <select id="sortSelect">
+              <option value="match">Best match</option>
+              <option value="deadline">Closing soonest</option>
+              <option value="newest">Newest</option>
+            </select>
+          </label>
+          <div class="segmented" role="group" aria-label="Layout">
+            <button type="button" data-layout="grid" aria-pressed="true" aria-label="Grid view">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
+            </button>
+            <button type="button" data-layout="list" aria-pressed="false" aria-label="List view">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+            </button>
+          </div>
+        </div>
       </div>
+
+      <section class="feed" aria-label="Listings">
+        <div class="feed-head">
+          <p class="result-count" id="resultCount" aria-live="polite"></p>
+          <div class="applied" id="appliedFilters" aria-label="Applied filters"></div>
+        </div>
+        <div class="cards" id="cards" data-layout="grid"></div>
+        <div class="feed-foot">
+          <button class="btn btn-ghost" id="loadMore" type="button" hidden>Show more</button>
+        </div>
+      </section>
     </section>
 
     <!-- ── Pipeline ──────────────────────────────────────────────────── -->

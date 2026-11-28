@@ -40,6 +40,8 @@ const ICON = {
   warn: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20L12 3Z"/><path d="M12 10v4M12 17h.01"/></svg>',
   info: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>',
   upload: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>',
+  check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
+  shield: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6L12 3Z"/></svg>',
   file: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5"/></svg>',
 };
 
@@ -47,7 +49,7 @@ const ICON = {
 
 const state = {
   view: 'radar',
-  filters: { type: new Set(), verdict: new Set(), mode: new Set(), source: new Set(), timeframe: 'all', hideUnverified: false },
+  filters: { type: new Set(), verdict: new Set(), mode: new Set(), source: new Set(), timeframe: 'all', hideUnverified: false, showHidden: false },
   query: '',
   sort: localStorage.getItem('tt-sort') || 'match',
   layout: localStorage.getItem('tt-layout') || 'grid',
@@ -60,7 +62,7 @@ const state = {
   drawer: { id: null, tab: 'overview', data: null, pack: null, packFile: 0, generating: false },
   scanTimer: null,
   requestId: 0,
-  showAllSources: false,
+  sourceQuery: '',
   lastFocus: null,
 };
 
@@ -142,10 +144,17 @@ function verdictTag(verdict) {
   return `<span class="verdict v-${esc(cls)}" title="Eligibility">${esc(verdict)}</span>`;
 }
 
-function scoreRing(score, large = false) {
+function matchTag(score, large = false) {
   const n = Math.max(0, Math.min(100, Number(score) || 0));
-  const level = n >= 65 ? '' : n >= 45 ? 'mid' : 'low';
-  return `<span class="score ${level} ${large ? 'score-lg' : ''}" style="--p:${n}" title="Fit score ${n}/100"><span>${n}</span></span>`;
+  const level = n >= 65 ? 'high' : n >= 45 ? 'mid' : 'low';
+  if (large) return `<span class="match-lg match-${level}" title="Fit score ${n}/100">${n}<small>%</small></span>`;
+  return `<span class="match match-${level}" title="Fit score ${n}/100">${level === 'high' ? ICON.check : ''}${n}% match</span>`;
+}
+
+function verdictLine(verdict) {
+  if (!verdict) return '';
+  const cls = verdict.toLowerCase().replace(/\s+/g, '-');
+  return `<li class="v-line v-${esc(cls)}">${ICON.shield}<span>${esc(verdict)}</span></li>`;
 }
 
 function deadlineInfo(o) {
@@ -167,7 +176,9 @@ function deadlineTag(o) {
 }
 
 function whereText(o) {
-  const mode = MODE_LABELS[o.mode] && o.mode !== 'unspecified' ? MODE_LABELS[o.mode] : '';
+  let mode = MODE_LABELS[o.mode] && o.mode !== 'unspecified' ? MODE_LABELS[o.mode] : '';
+  // Don't repeat it when the location already says so ("Online · Online").
+  if (mode && (o.location || '').toLowerCase().includes(mode.toLowerCase())) mode = '';
   return [o.location, mode].filter(Boolean).join(' · ') || 'Location not stated';
 }
 
@@ -268,6 +279,7 @@ function filterParams() {
   if (f.source.size) p.set('source', [...f.source].join(','));
   if (f.timeframe !== 'all') p.set('timeframe', f.timeframe);
   if (f.hideUnverified) p.set('hide_unverified', 'true');
+  if (f.showHidden) p.set('show_hidden', 'true');
   if (state.query) p.set('query', state.query);
   return p;
 }
@@ -280,7 +292,7 @@ function activeFilterCount() {
 
 async function loadFacets() {
   try {
-    const { body } = await api('/api/facets');
+    const { body } = await api(`/api/facets${state.filters.showHidden ? '?show_hidden=true' : ''}`);
     state.facets = body;
     renderFacets();
   } catch (err) {
@@ -307,17 +319,149 @@ function renderFacets() {
   const modes = ['online', 'in-person', 'hybrid', 'unspecified'].filter((m) => f.mode[m]).map((m) => [m, f.mode[m]]);
   $('#filterMode').innerHTML = box('mode', modes, MODE_LABELS) || '<span class="muted">None yet</span>';
 
-  const sources = Object.entries(f.source).sort((a, b) => b[1] - a[1]);
-  const shown = state.showAllSources ? sources : sources.slice(0, 6);
-  $('#filterSource').innerHTML = (box('source', shown) || '<span class="muted">None yet</span>')
-    + (sources.length > 6
-      ? `<button type="button" class="check-more" data-action="toggle-sources">${state.showAllSources ? 'Show fewer' : `Show all ${sources.length}`}</button>`
-      : '');
+  const needle = state.sourceQuery.trim().toLowerCase();
+  const sources = Object.entries(f.source).sort((a, b) => b[1] - a[1])
+    .filter(([name]) => !needle || name.toLowerCase().includes(needle));
+  $('#filterSource').innerHTML = box('source', sources)
+    || `<span class="muted">${needle ? 'No source matches' : 'None yet'}</span>`;
 
-  const n = activeFilterCount();
-  const badge = $('#activeFilterCount');
-  badge.hidden = n === 0;
-  badge.textContent = n;
+  $('#fitProfileBtn').setAttribute('aria-pressed', String(!state.filters.showHidden));
+  $('#fitProfileBtn').title = hiddenSummary(f).replace(/<[^>]+>/g, '');
+  $('#hiddenNote').innerHTML = hiddenSummary(f);
+  renderFilterChips();
+  renderApplied();
+}
+
+// ─── Filter bar ───────────────────────────────────────────────────────────
+
+const TIMEFRAME_LABELS = { day: 'Next 3 days', week: 'Next 7 days', month: 'Next 30 days' };
+const FACET_LABELS = { type: TYPE_LABELS, mode: MODE_LABELS, verdict: {}, source: {} };
+
+function labelFor(facet, key) {
+  const labels = FACET_LABELS[facet] || {};
+  const known = Object.keys(labels).find((k) => k.toLowerCase() === key);
+  if (known) return labels[known];
+  if (facet === 'verdict') return VERDICT_ORDER.find((v) => v.toLowerCase() === key) || key;
+  if (facet === 'source') {
+    return Object.keys(state.facets?.source || {}).find((k) => k.toLowerCase() === key) || key;
+  }
+  return key;
+}
+
+/** "Type · Hackathon", "Type · 3", or just "Type"; active menus are drawn filled. */
+function renderFilterChips() {
+  const f = state.filters;
+  const summary = (facet) => {
+    const values = [...f[facet]];
+    if (!values.length) return '';
+    return values.length === 1 ? labelFor(facet, values[0]) : String(values.length);
+  };
+  const values = {
+    timeframe: f.timeframe !== 'all' ? TIMEFRAME_LABELS[f.timeframe] : '',
+    type: summary('type'),
+    verdict: summary('verdict'),
+    mode: summary('mode'),
+    source: summary('source'),
+    more: f.hideUnverified ? '1' : '',
+  };
+  for (const [key, value] of Object.entries(values)) {
+    $(`#val-${key}`).textContent = value ? ` · ${value}` : '';
+    $(`[data-menu-btn="${key}"]`).classList.toggle('active', Boolean(value));
+  }
+}
+
+/** The applied-filters row under the bar: one removable tag per choice, plus "Clear all". */
+function renderApplied() {
+  const f = state.filters;
+  const tags = [];
+  const tag = (label, remove) => tags.push(
+    `<button type="button" class="applied-tag" data-remove="${esc(remove)}" aria-label="Remove ${esc(label)}">${esc(label)}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg></button>`,
+  );
+  if (f.showHidden) tag("Including listings that don't fit", 'show-hidden:');
+  if (f.timeframe !== 'all') tag(`Closes in ${TIMEFRAME_LABELS[f.timeframe].replace('Next ', '')}`, 'timeframe:');
+  for (const facet of ['type', 'verdict', 'mode', 'source']) {
+    for (const key of f[facet]) tag(labelFor(facet, key), `${facet}:${key}`);
+  }
+  if (f.hideUnverified) tag('Verified details only', 'unverified:');
+  const box = $('#appliedFilters');
+  box.hidden = !tags.length;
+  box.innerHTML = tags.length
+    ? `${tags.join('')}<button type="button" class="link-btn" data-action="reset-filters">Clear all</button>`
+    : '';
+}
+
+function removeApplied(spec) {
+  const [kind, key] = spec.split(/:(.*)/s);
+  const f = state.filters;
+  if (kind === 'show-hidden') { setShowHidden(false); return; }
+  if (kind === 'timeframe') { f.timeframe = 'all'; syncTimeframeChips(); }
+  else if (kind === 'unverified') { f.hideUnverified = false; $('#hideUnverified').checked = false; }
+  else f[kind]?.delete(key);
+  renderFacets();
+  loadListings();
+}
+
+function clearMenu(key) {
+  const f = state.filters;
+  if (key === 'timeframe') { f.timeframe = 'all'; syncTimeframeChips(); }
+  else if (key === 'more') { f.hideUnverified = false; $('#hideUnverified').checked = false; }
+  else f[key].clear();
+  renderFacets();
+  loadListings();
+}
+
+let openMenuKey = null;
+
+/** Panels are position:fixed so the horizontally scrolling bar can't clip them. */
+function placePanel(key) {
+  const panel = $(`#panel-${key}`);
+  if (window.matchMedia('(max-width: 640px)').matches) { panel.style.cssText = ''; return; }
+  const r = $(`[data-menu-btn="${key}"]`).getBoundingClientRect();
+  const width = panel.offsetWidth;
+  const left = Math.max(12, Math.min(r.left, window.innerWidth - width - 12));
+  panel.style.top = `${r.bottom + 8}px`;
+  panel.style.left = `${left}px`;
+}
+
+function openMenu(key) {
+  if (openMenuKey === key) { closeMenu(); return; }
+  closeMenu();
+  openMenuKey = key;
+  const btn = $(`[data-menu-btn="${key}"]`);
+  btn.setAttribute('aria-expanded', 'true');
+  $(`#panel-${key}`).hidden = false;
+  $('#fpanelScrim').hidden = false;
+  $('#filters').classList.add('menu-open');
+  placePanel(key);
+  ($(`#panel-${key} input[type="search"]`) || $(`#panel-${key} input, #panel-${key} button.chip`))?.focus({ preventScroll: true });
+}
+
+function closeMenu({ restoreFocus = false } = {}) {
+  if (!openMenuKey) return;
+  const key = openMenuKey;
+  openMenuKey = null;
+  $(`#panel-${key}`).hidden = true;
+  $('#fpanelScrim').hidden = true;
+  $('#filters').classList.remove('menu-open');
+  const btn = $(`[data-menu-btn="${key}"]`);
+  btn.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) btn.focus();
+}
+
+/** "128 hidden: 30 not eligible, 98 types you don't follow" (or how many are shown). */
+function hiddenSummary(f) {
+  const reasons = Object.entries(f.hidden_reasons || {});
+  if (!f.hidden) return 'Everything on file fits your profile.';
+  const parts = reasons.map(([why, n]) => `${n} ${esc(why)}`).join(', ');
+  return state.filters.showHidden
+    ? `Showing ${f.hidden} that don't fit (${parts}).`
+    : `${f.hidden} hidden: ${parts}. Edit profile.yaml to change what fits.`;
+}
+
+function setShowHidden(on) {
+  state.filters.showHidden = on;
+  loadFacets();
+  loadListings();
 }
 
 function resetFilters() {
@@ -327,6 +471,7 @@ function resetFilters() {
   f.hideUnverified = false;
   $('#hideUnverified').checked = false;
   syncTimeframeChips();
+  if (f.showHidden) { setShowHidden(false); return; }
   renderFacets();
   loadListings();
 }
@@ -369,8 +514,12 @@ async function loadListings({ append = false } = {}) {
 function renderListings() {
   const container = $('#cards');
   container.dataset.layout = state.layout;
+  const hidden = state.facets?.hidden || 0;
+  const hiddenLink = hidden && !state.filters.showHidden
+    ? ` · ${hidden} hidden by your profile <button type="button" class="link-btn" data-action="show-hidden">Show</button>`
+    : '';
   $('#resultCount').innerHTML = state.total
-    ? `Showing <strong>${state.items.length}</strong> of <strong>${state.total}</strong>`
+    ? `Showing <strong>${state.items.length}</strong> of <strong>${state.total}</strong>${hiddenLink}`
     : '';
   $('#loadMore').hidden = state.items.length >= state.total;
 
@@ -379,7 +528,11 @@ function renderListings() {
     let heading = 'Nothing current on file';
     let hint = 'Listings on file have closed or gone stale. Scan to refresh.';
     let action = '<button class="btn btn-primary" data-action="scan">Scan now</button>';
-    if (filtered) {
+    if (!filtered && hidden && !state.filters.showHidden) {
+      heading = 'Nothing that fits your profile right now';
+      hint = `${hidden} listings on file don't fit your profile (not eligible, or a type you don't follow).`;
+      action = '<button class="btn btn-ghost" data-action="show-hidden">Show them anyway</button>';
+    } else if (filtered) {
       heading = 'No listings match';
       hint = 'Try removing a filter or a search word.';
       action = '<button class="btn btn-ghost" data-action="reset-filters">Reset filters</button>';
@@ -402,21 +555,22 @@ function renderCard(o) {
   return `
     <article class="card ${closed ? 'is-closed' : ''}" data-id="${esc(o.id)}" tabindex="0"
              aria-label="${esc(o.title)}">
-      <div class="card-top">${typeTag(o.type)}${verdictTag(o.eligibility_verdict)}${scoreRing(o.fit_score)}</div>
+      <div class="card-top">${typeTag(o.type)}${matchTag(o.fit_score)}</div>
       <h3 class="card-title">${esc(o.title)}</h3>
       ${o.organizer ? `<p class="card-org">${esc(o.organizer)}</p>` : ''}
       <ul class="card-facts">
         <li>${ICON.calendar}${deadlineTag(o)}</li>
         ${reward}
         <li>${ICON.pin}<span>${esc(whereText(o))}</span></li>
+        ${verdictLine(o.eligibility_verdict)}
       </ul>
       ${o.fit_reason ? `<p class="card-reason">${esc(o.fit_reason)}</p>` : '<p class="card-reason"></p>'}
       <div class="card-foot">
         <span>${prov}</span>
+        ${o.hidden_reason ? `<span class="tag-hidden" title="Hidden from your radar by default">${esc(o.hidden_reason)}</span>` : ''}
         ${o.details_extracted === false ? '<span class="tag-unverified" title="Details couldn\'t be read automatically">unverified</span>' : ''}
-        <button class="icon-btn save" data-action="toggle-save" aria-pressed="${saved}"
-                aria-label="${saved ? 'Remove from pipeline' : 'Save to pipeline'}"
-                title="${saved ? 'Saved' : 'Save'}">${ICON.bookmark}</button>
+        <button class="save" data-action="toggle-save" aria-pressed="${saved}"
+                aria-label="${saved ? 'Remove from pipeline' : 'Save to pipeline'}">${ICON.bookmark}<span>${saved ? 'Saved' : 'Save'}</span></button>
       </div>
     </article>`;
 }
@@ -609,9 +763,13 @@ function renderOverview() {
   const unverified = d.details_extracted === false
     ? `<div class="callout">${ICON.warn}<span>Details for this listing couldn’t be read automatically. Check the listing page before relying on the deadline or eligibility.</span></div>`
     : '';
+  const hidden = d.hidden_reason
+    ? `<div class="callout info">${ICON.info}<span>Hidden from your radar: ${esc(d.hidden_reason)}${d.eligibility_reason && d.hidden_reason === 'not eligible' ? ` (${esc(d.eligibility_reason)})` : ''}. If that's wrong, save it anyway or adjust profile.yaml.</span></div>`
+    : '';
   return `
+    ${hidden}
     ${unverified}
-    <div class="fit">${scoreRing(d.fit_score, true)}
+    <div class="fit">${matchTag(d.fit_score, true)}
       <div><h4>Fit with your profile</h4><p>${esc(d.fit_reason || 'No specific reason recorded.')}</p></div></div>
     <dl class="facts">
       <div class="fact"><dt>Deadline</dt><dd>${deadlineTag(d)}</dd></div>
@@ -1016,7 +1174,7 @@ function onKeydown(e) {
     const modal = $$('.modal').find((m) => !m.hidden);
     if (modal) { closeModal(modal); return; }
     if (!$('#drawer').hidden) { closeDrawer(); return; }
-    if ($('#filters').classList.contains('open')) { closeFilters(); return; }
+    if (openMenuKey) { closeMenu({ restoreFocus: true }); return; }
   }
   if (isTyping(document.activeElement) || e.metaKey || e.ctrlKey || e.altKey) return;
   if (!$('#drawer').hidden || $$('.modal').some((m) => !m.hidden)) return;
@@ -1038,11 +1196,6 @@ function onKeydown(e) {
     toggleSave(cards[i].dataset.id);
   }
 }
-
-// ─── Mobile filters ───────────────────────────────────────────────────────
-
-function openFilters() { $('#filters').classList.add('open'); $('#filtersScrim').hidden = false; }
-function closeFilters() { $('#filters').classList.remove('open'); $('#filtersScrim').hidden = true; }
 
 // ─── Wiring ───────────────────────────────────────────────────────────────
 
@@ -1086,6 +1239,7 @@ function setupEvents() {
     const chip = e.target.closest('.chip');
     if (!chip) return;
     state.filters.timeframe = chip.dataset.timeframe;
+    closeMenu({ restoreFocus: true });
     syncTimeframeChips();
     renderFacets();
     loadListings();
@@ -1104,10 +1258,25 @@ function setupEvents() {
       loadListings();
     }
   });
-  $('#resetFilters').addEventListener('click', resetFilters);
-  $('#filtersToggle').addEventListener('click', openFilters);
-  $('#filtersClose').addEventListener('click', closeFilters);
-  $('#filtersScrim').addEventListener('click', closeFilters);
+  $('#resultCount').addEventListener('click', (e) => {
+    if (e.target.closest('[data-action="show-hidden"]')) setShowHidden(true);
+  });
+  $('#fitProfileBtn').addEventListener('click', () => setShowHidden(!state.filters.showHidden));
+  $$('[data-menu-btn]').forEach((b) => b.addEventListener('click', () => openMenu(b.dataset.menuBtn)));
+  $$('[data-clear]').forEach((b) => b.addEventListener('click', () => clearMenu(b.dataset.clear)));
+  $('#fpanelScrim').addEventListener('click', () => closeMenu());
+  document.addEventListener('mousedown', (e) => {
+    if (openMenuKey && !e.target.closest('.fmenu') && !e.target.closest('#fpanelScrim')) closeMenu();
+  });
+  $('.filterbar-scroll').addEventListener('scroll', () => closeMenu(), { passive: true });
+  window.addEventListener('resize', () => { if (openMenuKey) placePanel(openMenuKey); });
+  window.addEventListener('scroll', () => { if (openMenuKey) placePanel(openMenuKey); }, { passive: true });
+  $('#appliedFilters').addEventListener('click', (e) => {
+    const t = e.target.closest('[data-remove]');
+    if (t) removeApplied(t.dataset.remove);
+    if (e.target.closest('[data-action="reset-filters"]')) resetFilters();
+  });
+  $('#sourceSearch').addEventListener('input', (e) => { state.sourceQuery = e.target.value; renderFacets(); });
 
   $('#sortSelect').value = state.sort;
   $('#sortSelect').addEventListener('change', (e) => {
@@ -1132,6 +1301,7 @@ function setupEvents() {
     const card = e.target.closest('.card[data-id]');
     if (action?.dataset.action === 'toggle-save' && card) { e.stopPropagation(); toggleSave(card.dataset.id); return; }
     if (action?.dataset.action === 'reset-filters') { resetFilters(); return; }
+    if (action?.dataset.action === 'show-hidden') { setShowHidden(true); return; }
     if (action?.dataset.action === 'scan') { startScan(); return; }
     if (card) openDrawer(card.dataset.id);
   });
@@ -1199,9 +1369,6 @@ function setupEvents() {
     e.preventDefault();
     $('#cvDrop')?.classList.remove('over');
     uploadCv(e.dataTransfer.files[0]);
-  });
-  $('#filterSource').addEventListener('click', (e) => {
-    if (e.target.closest('[data-action="toggle-sources"]')) { state.showAllSources = !state.showAllSources; renderFacets(); }
   });
 
   // Keep relative times fresh.
