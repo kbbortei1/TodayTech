@@ -9,16 +9,20 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 import structlog
+from sqlalchemy import select
 from thefuzz import fuzz
 
 from todaytech.collectors import get_all_collectors
+from todaytech.collectors.pages import fetch_page_text, page_client, should_fetch
 from todaytech.core.config import get_settings, load_profile
 from todaytech.core.database import (
+    OpportunityRow,
     ScanRow,
     get_last_scan,
     get_session,
@@ -27,7 +31,7 @@ from todaytech.core.database import (
 )
 from todaytech.core.dates import parse_date
 from todaytech.core.eligibility import check_eligibility, rule_check
-from todaytech.core.llm import LLMClient, create_llm_client_from_settings
+from todaytech.core.llm import LLMClient, NotAnObjectError, create_llm_client_from_settings
 from todaytech.core.models import EligibilityVerdict, Opportunity, OpportunityType, UserProfile
 from todaytech.core.scam_filter import check_scam
 from todaytech.core.scoring import compute_fit_score
@@ -192,6 +196,9 @@ RULES:
   edition/cycle (e.g. a 2024 cohort with no newer dates). Otherwise false.
 - Extract actual data from the text; do not hallucinate.
 - confidence: 0.9+ if clearly an opportunity, 0.5-0.9 if uncertain, <0.5 if probably not an opportunity.
+- A page that lists many different opportunities (a roundup, "74 upcoming hackathons", a job
+  board search page), a news article, or a social media post with no application details is
+  not a single opportunity: set confidence below 0.3.
 """
 
 _RAW_TEXT_LIMIT = 3000
@@ -248,6 +255,9 @@ async def extract_opportunity(
             ),
             system="You are a data extraction engine for student opportunities.",
         )
+    except NotAnObjectError:
+        # The model answered with a list: the page describes many things, not one listing.
+        return {**item, "confidence": 0.0}, True
     except Exception as exc:
         log.warning("extraction.failed", title=item.get("title"), error=str(exc)[:300])
         return item, False
@@ -331,6 +341,9 @@ async def run_scan(
     unique_items: list[dict[str, Any]] = []
     new_count = 0
     extraction_failed = 0
+    reused_count = 0
+    filtered_count = 0
+    pages_fetched = 0
     degraded_reason = ""
 
     try:
@@ -361,36 +374,64 @@ async def run_scan(
 
         log.info("scan.deduped", unique=len(unique_items), removed=len(all_raw) - len(unique_items))
 
+        # Listings read successfully in the last few days are re-scored, not re-read.
+        known = await _recently_extracted(i["external_id"] for i in unique_items)
+
         # LLM work runs in parallel (bounded); database writes stay sequential so SQLite
         # never sees concurrent writers.
         semaphore = asyncio.Semaphore(max(1, int(getattr(settings, "llm_concurrency", 4))))
+        page_semaphore = asyncio.Semaphore(8)
+        fetch_pages = bool(getattr(settings, "fetch_pages", True))
 
         evaluated = 0
         report("evaluating", 0, len(unique_items))
 
-        async def _evaluate(item: dict[str, Any]) -> tuple[dict[str, Any] | None, bool, str]:
+        async def _evaluate(item: dict[str, Any], client: Any) -> _Outcome:
             nonlocal evaluated
-            async with semaphore:
-                try:
-                    opp, extracted_ok, ext_id = await _evaluate_item(item, profile, llm, today)
-                    row = _opportunity_to_row_dict(opp, ext_id)
-                    row["extraction_ok"] = extracted_ok
-                    return row, extracted_ok, ""
-                except Exception as exc:
-                    log.warning("scan.item_failed", title=item.get("title"), error=str(exc))
-                    return None, False, f"Item '{item.get('title', 'unknown')}': {exc}"
-                finally:
-                    evaluated += 1
-                    report("evaluating", evaluated, len(unique_items))
+            prior = known.get(item["external_id"])
+            try:
+                if prior is None and fetch_pages and needs_page_text(item):
+                    async with page_semaphore:
+                        page_text = await fetch_page_text(client, item.get("source_url", ""))
+                    if page_text:
+                        item["raw_text"] = (
+                            f"{item.get('raw_text') or ''}\n\nPAGE TEXT:\n{page_text}"
+                        )
+                        item["_page_fetched"] = True
+                async with semaphore:
+                    opp, extracted_ok, ext_id = await _evaluate_item(
+                        item, profile, llm, today, known=prior
+                    )
+                if extracted_ok and prior is None and _not_an_opportunity(item, opp):
+                    return _Outcome(filtered=True, page=bool(item.get("_page_fetched")))
+                row = _opportunity_to_row_dict(opp, ext_id)
+                row["extraction_ok"] = extracted_ok
+                return _Outcome(
+                    row=row,
+                    ok=extracted_ok,
+                    reused=prior is not None,
+                    page=bool(item.get("_page_fetched")),
+                )
+            except Exception as exc:
+                log.warning("scan.item_failed", title=item.get("title"), error=str(exc))
+                return _Outcome(error=f"Item '{item.get('title', 'unknown')}': {exc}")
+            finally:
+                evaluated += 1
+                report("evaluating", evaluated, len(unique_items))
 
-        results = await asyncio.gather(*(_evaluate(item) for item in unique_items))
+        async with page_client() as client:
+            results = await asyncio.gather(*(_evaluate(item, client) for item in unique_items))
 
         report("saving", 0, len(results))
-        for row_data, extracted_ok, error in results:
-            if not extracted_ok:
+        for outcome in results:
+            reused_count += outcome.reused
+            filtered_count += outcome.filtered
+            pages_fetched += outcome.page
+            if not outcome.ok and not outcome.filtered:
                 extraction_failed += 1
-            if error:
-                errors.append(error)
+            if outcome.error:
+                errors.append(outcome.error)
+            row_data = outcome.row
             if row_data is None:
                 continue
             try:
@@ -407,7 +448,7 @@ async def run_scan(
             await refresh_lifecycle(session)
             await session.commit()
 
-        degraded_reason = _degraded_reason(llm, extraction_failed, len(unique_items))
+        degraded_reason = _degraded_reason(llm, extraction_failed, len(unique_items) - reused_count)
         if degraded_reason:
             log.error("scan.degraded", reason=degraded_reason)
             errors.insert(0, f"DEGRADED: {degraded_reason}")
@@ -433,6 +474,9 @@ async def run_scan(
         "items_found": len(unique_items),
         "items_new": new_count,
         "extraction_failed": extraction_failed,
+        "reused": reused_count,
+        "filtered_out": filtered_count,
+        "pages_fetched": pages_fetched,
         "degraded": bool(degraded_reason),
         "degraded_reason": degraded_reason,
         "llm_disabled": dict(llm.stats.disabled),
@@ -467,9 +511,19 @@ async def _evaluate_item(
     profile: UserProfile,
     llm: LLMClient,
     today: date,
+    *,
+    known: OpportunityRow | None = None,
 ) -> tuple[Opportunity, bool, str]:
-    """Extract, scam-check, eligibility-check and score one raw item."""
-    extracted, extracted_ok = await extract_opportunity(item, llm, today=today)
+    """Extract, scam-check, eligibility-check and score one raw item.
+
+    With ``known`` (a row whose details were extracted recently) the LLM extraction is
+    skipped: the stored details are reused, refreshed with any structured fields the
+    collector supplied this time, and only the judgement against the profile is redone.
+    """
+    if known is not None:
+        extracted, extracted_ok = _merge_known(known, item), True
+    else:
+        extracted, extracted_ok = await extract_opportunity(item, llm, today=today)
     opp = _dict_to_opportunity(extracted)
 
     opp.is_scam, opp.scam_reason = check_scam(opp)
@@ -496,6 +550,141 @@ async def _evaluate_item(
         )
 
     return opp, extracted_ok, extracted.get("external_id", "")
+
+
+REUSE_EXTRACTION_DAYS = 7
+MIN_OPPORTUNITY_CONFIDENCE = 0.35
+
+
+@dataclass
+class _Outcome:
+    row: dict[str, Any] | None = None
+    ok: bool = False
+    reused: bool = False
+    filtered: bool = False
+    page: bool = False
+    error: str = ""
+
+
+def needs_page_text(item: dict[str, Any]) -> bool:
+    """Unstructured (search/RSS) items without a deadline: their page probably has one."""
+    return (
+        not item.get("type")
+        and parse_date(item.get("deadline")) is None
+        and should_fetch(item.get("source_url", ""))
+    )
+
+
+def _not_an_opportunity(item: dict[str, Any], opp: Opportunity) -> bool:
+    """The LLM is confident this search/RSS result isn't an opportunity at all."""
+    return not item.get("type") and opp.confidence < MIN_OPPORTUNITY_CONFIDENCE
+
+
+async def _recently_extracted(external_ids: Any) -> dict[str, OpportunityRow]:
+    ids = list(external_ids)
+    if not ids:
+        return {}
+    cutoff = _utcnow() - timedelta(days=REUSE_EXTRACTION_DAYS)
+    async with get_session() as session:
+        result = await session.execute(
+            select(OpportunityRow).where(
+                OpportunityRow.external_id.in_(ids),
+                OpportunityRow.extraction_ok.is_(True),
+                OpportunityRow.last_seen >= cutoff,
+            )
+        )
+        return {row.external_id: row for row in result.scalars()}
+
+
+def row_to_item(row: OpportunityRow) -> dict[str, Any]:
+    """A stored listing as a pipeline item dict."""
+    try:
+        countries = json.loads(row.countries_allowed or "[]")
+    except ValueError:
+        countries = []
+    return {
+        "external_id": row.external_id,
+        "title": row.title,
+        "type": row.type,
+        "organizer": row.organizer,
+        "deadline": row.deadline.isoformat() if row.deadline else None,
+        "start_date": row.start_date.isoformat() if row.start_date else None,
+        "location": row.location,
+        "mode": row.mode,
+        "cost": row.cost,
+        "eligibility_text": row.eligibility_text,
+        "countries_allowed": countries if isinstance(countries, list) else [],
+        "level_required": row.level_required,
+        "field_required": row.field_required,
+        "reward": row.reward,
+        "application_url": row.application_url,
+        "source_url": row.source_url,
+        "confidence": row.confidence,
+        "source_name": row.source_name,
+        "raw_text": row.raw_text,
+    }
+
+
+def _merge_known(row: OpportunityRow, item: dict[str, Any]) -> dict[str, Any]:
+    merged = row_to_item(row)
+    if item.get("type"):  # structured source: its fresh fields are authoritative
+        for key, value in item.items():
+            if key in ("title", "external_id") or _is_empty(value):
+                continue
+            if key in ("deadline", "start_date"):
+                parsed = parse_date(value)
+                if parsed is None:
+                    continue
+                value = parsed.isoformat()
+            merged[key] = value
+    merged["external_id"] = item.get("external_id") or row.external_id
+    return merged
+
+
+async def rescore_listings(*, profile: UserProfile | None = None) -> dict[str, int]:
+    """Re-judge every active listing against the current profile, without collecting.
+
+    Uses stored details; LLM calls happen only for eligibility text that needs a nuanced
+    reading.  Run after editing profile.yaml.
+    """
+    settings = get_settings()
+    profile = profile or load_profile(settings.profile_path)
+    if profile is None:
+        return {"error": 1}
+    llm = create_llm_client_from_settings(settings)
+    today = date.today()
+    async with get_session() as session:
+        rows = list(
+            (
+                await session.execute(
+                    select(OpportunityRow).where(OpportunityRow.status == "active")
+                )
+            ).scalars()
+        )
+    semaphore = asyncio.Semaphore(max(1, int(getattr(settings, "llm_concurrency", 4))))
+
+    async def _one(row: OpportunityRow) -> dict[str, Any] | None:
+        async with semaphore:
+            try:
+                opp, _, ext_id = await _evaluate_item(
+                    row_to_item(row), profile, llm, today, known=row
+                )
+            except Exception as exc:
+                log.warning("rescore.item_failed", title=row.title, error=str(exc))
+                return None
+        data = _opportunity_to_row_dict(opp, ext_id)
+        data["extraction_ok"] = row.extraction_ok
+        return data
+
+    updated = 0
+    for data in await asyncio.gather(*(_one(r) for r in rows)):
+        if data is None:
+            continue
+        async with get_session() as session:
+            await upsert_opportunity(session, data, touch=False)
+            await session.commit()
+        updated += 1
+    return {"rescored": updated, "total": len(rows)}
 
 
 def _rule_verdict_without_llm(

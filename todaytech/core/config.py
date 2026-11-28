@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     openrouter_model: str = "meta-llama/llama-3.3-70b-instruct:free"
     ollama_model: str = "llama3.2"
 
+    # Read a listing's own page when a search/RSS result has no deadline.
+    fetch_pages: bool = True
+
     # Parallel LLM calls during a scan (keep low on free tiers to avoid 429s).
     llm_concurrency: int = Field(default=4, ge=1, le=32)
 

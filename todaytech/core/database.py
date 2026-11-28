@@ -305,7 +305,9 @@ def get_session() -> AsyncSession:
 # ---------------------------------------------------------------------------
 
 
-async def upsert_opportunity(session: AsyncSession, data: dict) -> tuple[OpportunityRow, bool]:
+async def upsert_opportunity(
+    session: AsyncSession, data: dict, *, touch: bool = True
+) -> tuple[OpportunityRow, bool]:
     """Insert or update an opportunity.  Returns (row, is_new)."""
     ext_id = data.get("external_id", "")
     stmt = select(OpportunityRow).where(OpportunityRow.external_id == ext_id)
@@ -330,8 +332,9 @@ async def upsert_opportunity(session: AsyncSession, data: dict) -> tuple[Opportu
         if key in _CONTENT_FIELDS and _blank(value) and not _blank(getattr(row, key)):
             continue  # never replace known details with an empty value
         setattr(row, key, value)
-    row.last_seen = now
-    row.status = "active"
+    if touch:  # a scan saw it; rescoring alone doesn't count
+        row.last_seen = now
+        row.status = "active"
     await session.flush()
     return row, False
 

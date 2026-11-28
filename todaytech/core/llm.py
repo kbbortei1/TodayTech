@@ -53,6 +53,10 @@ class ProviderDisabledError(RuntimeError):
     """Raised for a provider the circuit breaker has switched off."""
 
 
+class NotAnObjectError(ValueError):
+    """The model answered with valid JSON that isn't an object (e.g. a list)."""
+
+
 # ---------------------------------------------------------------------------
 # Provider implementations
 # ---------------------------------------------------------------------------
@@ -398,7 +402,7 @@ def parse_json_object(raw: str) -> dict[str, Any]:
             raise
         data = json.loads(cleaned[start : end + 1])
     if not isinstance(data, dict):
-        raise ValueError(f"Expected a JSON object, got {type(data).__name__}")
+        raise NotAnObjectError(f"Expected a JSON object, got {type(data).__name__}")
     return data
 
 

@@ -224,6 +224,37 @@ async def _notify_telegram(settings, text: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# todaytech rescore
+# ---------------------------------------------------------------------------
+
+
+@cli.command()
+def rescore() -> None:
+    """Re-judge stored listings against your current profile (no collecting, few AI calls).
+
+    Run this after editing profile.yaml so eligibility and scores reflect the change.
+    """
+
+    async def _run() -> dict[str, int]:
+        from todaytech.core.config import get_settings
+        from todaytech.core.database import init_db
+        from todaytech.core.logging import setup_logging
+        from todaytech.core.pipeline import rescore_listings
+
+        settings = get_settings()
+        setup_logging(settings.log_level)
+        await init_db(settings.database_url)
+        return await rescore_listings()
+
+    console.print("⚖️  [bold]Re-scoring current listings against your profile...[/bold]")
+    result = asyncio.run(_run())
+    if result.get("error"):
+        console.print("[red]❌ Profile not found. Run `todaytech init` first.[/red]")
+        return
+    console.print(f"✅ Re-scored {result['rescored']} of {result['total']} active listings.")
+
+
+# ---------------------------------------------------------------------------
 # todaytech doctor
 # ---------------------------------------------------------------------------
 
