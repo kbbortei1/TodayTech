@@ -12,9 +12,8 @@ from typing import Any
 
 import structlog
 import yaml
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -48,12 +47,20 @@ class StateUpdateRequest(BaseModel):
 class ProfileUpdateRequest(BaseModel):
     name: str | None = None
     country: str | None = None
+    citizenship: list[str] | None = None
     level: str | None = None
+    year: int | None = None
     university: str | None = None
     field_of_study: str | None = None
     skills: list[str] | None = None
     interests: list[str] | None = None
+    causes: list[str] | None = None
     opportunity_types: list[str] | None = None
+    max_application_fee: float | None = None
+
+
+_UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_MAX_CV_BYTES = 10 * 1024 * 1024
 
 
 def create_app() -> FastAPI:
@@ -64,13 +71,19 @@ def create_app() -> FastAPI:
         version="0.1.0",
     )
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    # No CORS middleware: the dashboard is served from this same origin, and the API
+    # holds personal data (profile, CV), so other websites must not be able to read it.
+    # Browsers send Origin on cross-site writes; refuse those (CSRF protection).
+    @app.middleware("http")
+    async def same_origin_writes_only(request: Request, call_next: Any) -> Any:
+        origin = request.headers.get("origin")
+        if request.method in _UNSAFE_METHODS and origin:
+            host = request.headers.get("host", "")
+            if origin.split("://", 1)[-1].rstrip("/") != host:
+                return JSONResponse(
+                    {"detail": "Cross-origin requests are not allowed"}, status_code=403
+                )
+        return await call_next(request)
 
     # Static assets
     STATIC_DIR.mkdir(parents=True, exist_ok=True)
@@ -253,7 +266,7 @@ def create_app() -> FastAPI:
             app_res = await session.execute(
                 select(ApplicationRow).where(ApplicationRow.opportunity_id == external_id)
             )
-            app_row = app_res.scalar_one_or_none()
+            app_row = app_res.scalars().first()  # older versions could store duplicates
 
         today = date.today()
         days_left = (opp.deadline - today).days if opp.deadline else None
@@ -301,7 +314,7 @@ def create_app() -> FastAPI:
     @app.post("/api/opportunity/{external_id}/apply")
     async def trigger_apply_assistant(external_id: str) -> dict[str, Any]:
         """Run the application assistant to generate tailored application drafts."""
-        from todaytech.apply.assistant import run_application_assistant
+        from todaytech.apply.assistant import ApplicationPack, prepare_application, read_pack
 
         settings = get_settings()
 
@@ -312,14 +325,97 @@ def create_app() -> FastAPI:
             await set_user_state(session, external_id, "in_progress")
             await session.commit()
 
-        # Run assistant
-        result_text = await run_application_assistant(external_id, settings)
-
+        result = await prepare_application(external_id, settings)
+        if not isinstance(result, ApplicationPack):
+            raise HTTPException(status_code=400, detail=result)
         return {
             "success": True,
             "opportunity_id": external_id,
-            "summary": result_text,
+            "summary": result.summary,
+            "pack": read_pack(external_id),
         }
+
+    @app.get("/api/opportunity/{external_id}/drafts")
+    async def get_drafts(external_id: str) -> dict[str, Any]:
+        """Previously generated application materials, with their Markdown content."""
+        from todaytech.apply.assistant import read_pack
+
+        return {"pack": read_pack(external_id)}
+
+    @app.get("/api/opportunity/{external_id}/drafts/{name}.docx")
+    async def download_draft(external_id: str, name: str) -> FileResponse:
+        from todaytech.apply.assistant import drafts_dir_for, read_pack
+
+        pack = read_pack(external_id) or {}
+        known = {f["name"] for f in pack.get("files", []) if f.get("has_docx")}
+        if name not in known:  # only files the manifest lists: no path traversal
+            raise HTTPException(status_code=404, detail="Draft not found")
+        path = drafts_dir_for(external_id) / f"{name}.docx"
+        if not path.exists():
+            raise HTTPException(status_code=404, detail="Draft not found")
+        return FileResponse(
+            path,
+            filename=f"{name}.docx",
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+
+    # ── CV ────────────────────────────────────────────────────────────────
+
+    @app.get("/api/cv")
+    async def get_cv() -> dict[str, Any]:
+        from todaytech.apply.cv import cached_cv_profile, read_cache
+
+        profile = load_profile(get_settings().profile_path)
+        cv_path = Path(profile.cv_path) if profile and profile.cv_path else None
+        if cv_path is None or not cv_path.is_file():
+            return {"configured": False}
+        parsed = cached_cv_profile(profile)
+        cache = read_cache() or {}
+        return {
+            "configured": True,
+            "filename": cv_path.name,
+            "parsed": parsed is not None,
+            "parsed_at": cache.get("parsed_at") if parsed else None,
+            "profile": parsed.model_dump() if parsed else None,
+        }
+
+    @app.post("/api/cv")
+    async def upload_cv(request: Request, filename: str = Query(...)) -> dict[str, Any]:
+        """Upload a CV as the raw request body (PDF, DOCX, Markdown or text)."""
+        from todaytech.apply.cv import load_cv_profile, set_profile_cv_path, store_uploaded_cv
+        from todaytech.core.llm import create_llm_client_from_settings
+
+        body = await request.body()
+        if not body:
+            raise HTTPException(status_code=400, detail="Empty file")
+        if len(body) > _MAX_CV_BYTES:
+            raise HTTPException(status_code=413, detail="CV is larger than 10 MB")
+        try:
+            path = store_uploaded_cv(filename, body)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        settings = get_settings()
+        set_profile_cv_path(settings.profile_path, path.as_posix())
+        profile = load_profile(settings.profile_path)
+        parsed = await load_cv_profile(profile, create_llm_client_from_settings(settings))
+        return {
+            "success": True,
+            "filename": path.name,
+            "parsed": parsed is not None,
+            "profile": parsed.model_dump() if parsed else None,
+            "message": "CV saved and read"
+            if parsed
+            else "CV saved, but it couldn't be read yet (AI unavailable or no text found)",
+        }
+
+    @app.delete("/api/cv")
+    async def delete_cv() -> dict[str, Any]:
+        from todaytech.apply.cv import remove_cv, set_profile_cv_path
+
+        remove_cv()
+        set_profile_cv_path(get_settings().profile_path, "")
+        return {"success": True}
 
     async def _safe_scan() -> None:
         def progress(phase: str, done: int, total: int) -> None:
@@ -490,7 +586,7 @@ def create_app() -> FastAPI:
         }
 
     @app.post("/api/profile")
-    async def save_user_profile(body: dict[str, Any]) -> dict[str, Any]:
+    async def save_user_profile(update: ProfileUpdateRequest) -> dict[str, Any]:
         settings = get_settings()
         profile_file = settings.profile_path or Path("profile.yaml")
 
@@ -502,7 +598,8 @@ def create_app() -> FastAPI:
             with open("profile.example.yaml", encoding="utf-8") as f:
                 existing_data = yaml.safe_load(f) or {}
 
-        existing_data.update(body)
+        # Only the fields the form edits; anything else in profile.yaml is kept as is.
+        existing_data.update(update.model_dump(exclude_none=True))
 
         with open(profile_file, "w", encoding="utf-8") as f:
             yaml.safe_dump(existing_data, f, sort_keys=False)
