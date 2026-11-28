@@ -59,14 +59,13 @@ def auth_required(func):
 
 
 async def _send_long(update: Update, text: str) -> None:
-    """Send a message, splitting at 4096 chars if needed (Telegram limit)."""
-    max_len = 4000
-    if len(text) <= max_len:
-        await update.message.reply_text(text, parse_mode="Markdown", disable_web_page_preview=True)
-        return
-    chunks = [text[i : i + max_len] for i in range(0, len(text), max_len)]
-    for chunk in chunks:
-        await update.message.reply_text(chunk, parse_mode="Markdown", disable_web_page_preview=True)
+    """Reply in Telegram-sized chunks, falling back to plain text if Markdown is rejected."""
+    from todaytech.core.notify import send_chunks
+
+    async def send(chunk: str, parse_mode: str | None) -> None:
+        await update.message.reply_text(chunk, parse_mode=parse_mode, disable_web_page_preview=True)
+
+    await send_chunks(send, text)
 
 
 # ---------------------------------------------------------------------------
@@ -120,7 +119,7 @@ async def cmd_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
         # Fetch and format digest
         async with get_session() as session:
-            opportunities = await get_opportunities(session, limit=50)
+            opportunities = await get_opportunities(session, limit=None)
 
         digest = format_digest(
             opportunities,
@@ -171,7 +170,7 @@ async def cmd_filter(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
 
     async with get_session() as session:
-        opportunities = await get_opportunities(session, type_filter=opp_type, limit=20)
+        opportunities = await get_opportunities(session, type_filter=opp_type, limit=None)
 
     if not opportunities:
         await update.message.reply_text(f"📭 No {opp_type}s found. Try running `update me` first.")

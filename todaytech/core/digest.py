@@ -10,14 +10,22 @@ from datetime import date, timedelta
 
 from todaytech.core.database import OpportunityRow
 
+SECTION_LIMIT = 10
+
 
 def format_digest(
     opportunities: list[OpportunityRow],
     *,
     unhealthy_sources: list[str] | None = None,
     scan_errors: list[str] | None = None,
+    section_limit: int = SECTION_LIMIT,
 ) -> str:
-    """Format a list of opportunities into a scannable digest message."""
+    """Format opportunities into a scannable digest message.
+
+    Pass *all* current listings: each section picks its own best items (closing soonest
+    first for "Closing soon", best fit for the others) and is capped at ``section_limit``.
+    Pre-trimming the input by score used to hide most listings that were about to close.
+    """
     if not opportunities:
         return "📭 No new opportunities found in this scan.\n\nTry broadening your profile or adding more sources."
 
@@ -48,27 +56,32 @@ def format_digest(
     lines.append("🎯 **TodayTech Daily Digest**")
     lines.append(f"📅 {today.strftime('%B %d, %Y')}\n")
 
-    if closing_soon:
-        lines.append("⏰ **CLOSING SOON**")
-        for opp in sorted(closing_soon, key=lambda o: o.deadline or today):
+    sections = [
+        (
+            "⏰ **CLOSING SOON**",
+            sorted(closing_soon, key=lambda o: (o.deadline or today, -o.fit_score)),
+        ),
+        ("🆕 **NEW TODAY**", sorted(new_today, key=lambda o: -o.fit_score)),
+        ("📋 **WORTH PLANNING FOR**", sorted(worth_planning, key=lambda o: -o.fit_score)),
+    ]
+    shown = 0
+    for heading, items in sections:
+        if not items:
+            continue
+        lines.append(heading)
+        for opp in items[:section_limit]:
             lines.append(_format_item(opp))
-        lines.append("")
-
-    if new_today:
-        lines.append("🆕 **NEW TODAY**")
-        for opp in sorted(new_today, key=lambda o: -o.fit_score):
-            lines.append(_format_item(opp))
-        lines.append("")
-
-    if worth_planning:
-        lines.append("📋 **WORTH PLANNING FOR**")
-        for opp in sorted(worth_planning, key=lambda o: -o.fit_score)[:15]:
-            lines.append(_format_item(opp))
+        if len(items) > section_limit:
+            lines.append(f"  …and {len(items) - section_limit} more on the dashboard\n")
+        shown += min(len(items), section_limit)
         lines.append("")
 
     # Footer
     total = len(closing_soon) + len(new_today) + len(worth_planning)
-    lines.append(f"📊 {total} opportunities shown | Use `details <id>` for more info")
+    lines.append(
+        f"📊 {shown} of {total} current opportunities shown "
+        f"({len(closing_soon)} closing within 7 days) | Use `details <id>` for more info"
+    )
 
     if unhealthy_sources:
         lines.append(f"⚠️ Unhealthy sources: {', '.join(unhealthy_sources)}")

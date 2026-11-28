@@ -16,6 +16,7 @@ from telegram.ext import Application
 
 from todaytech.core.config import Settings
 from todaytech.core.models import UserProfile
+from todaytech.core.notify import send_chunks
 
 log = structlog.get_logger()
 
@@ -72,20 +73,14 @@ async def _daily_digest_job(context: Any) -> None:
         result = await run_scan()
 
         async with get_session() as session:
-            opportunities = await get_opportunities(session, limit=50)
+            opportunities = await get_opportunities(session, limit=None)
 
         digest = format_digest(
             opportunities,
             unhealthy_sources=result.get("unhealthy_sources", []),
         )
 
-        # Send to user
-        await context.bot.send_message(
-            chat_id=settings.telegram_user_id,
-            text=digest,
-            parse_mode="Markdown",
-            disable_web_page_preview=True,
-        )
+        await send_chunks(_bot_sender(context, settings), digest)
         log.info("scheduler.digest_sent")
 
     except Exception as exc:
@@ -130,13 +125,22 @@ async def _deadline_reminder_job(context: Any) -> None:
 
         if reminders:
             text = "⏰ **Deadline Reminders**\n\n" + "\n\n".join(reminders)
-            await context.bot.send_message(
-                chat_id=settings.telegram_user_id,
-                text=text,
-                parse_mode="Markdown",
-                disable_web_page_preview=True,
-            )
+            await send_chunks(_bot_sender(context, settings), text)
             log.info("scheduler.reminders_sent", count=len(reminders))
 
     except Exception as exc:
         log.error("scheduler.reminders_failed", error=str(exc))
+
+
+def _bot_sender(context: Any, settings: Settings):
+    """A send(chunk, parse_mode) callable that messages the configured user."""
+
+    async def send(chunk: str, parse_mode: str | None) -> None:
+        await context.bot.send_message(
+            chat_id=settings.telegram_user_id,
+            text=chunk,
+            parse_mode=parse_mode,
+            disable_web_page_preview=True,
+        )
+
+    return send

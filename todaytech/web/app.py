@@ -372,7 +372,8 @@ def create_app() -> FastAPI:
 
         today = date.today()
         async with get_session() as session:
-            opportunities = await get_opportunities(session, limit=100)
+            # All current listings: "closing soon" must not be limited to the best scorers.
+            opportunities = await get_opportunities(session, limit=None)
 
         # Active unscammed opportunities
         valid_opps = [o for o in opportunities if not o.is_scam]
@@ -392,7 +393,7 @@ def create_app() -> FastAPI:
             reverse=True,
         )[:10]
 
-        digest_markdown = format_digest(valid_opps[:20])
+        digest_markdown = format_digest(valid_opps)
 
         def _format_item(o: OpportunityRow) -> dict[str, Any]:
             return {
@@ -421,9 +422,8 @@ def create_app() -> FastAPI:
     @app.post("/api/digest/send-telegram")
     async def send_digest_telegram() -> dict[str, Any]:
         """Send the formatted daily digest to Telegram on demand."""
-        import httpx
-
         from todaytech.core.digest import format_digest
+        from todaytech.core.notify import send_telegram
 
         settings = get_settings()
         if not settings.telegram_bot_token or not settings.telegram_user_id:
@@ -433,29 +433,19 @@ def create_app() -> FastAPI:
             )
 
         async with get_session() as session:
-            opportunities = await get_opportunities(session, limit=50)
+            opportunities = await get_opportunities(session, limit=None)
 
         if not opportunities:
             return {"success": False, "message": "No opportunities in database to send."}
 
-        digest_text = format_digest(opportunities)
-        url = f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage"
-        async with httpx.AsyncClient(timeout=15) as client:
-            resp = await client.post(
-                url,
-                json={
-                    "chat_id": settings.telegram_user_id,
-                    "text": digest_text,
-                    "parse_mode": "Markdown",
-                    "disable_web_page_preview": True,
-                },
-            )
-            if resp.status_code == 200:
-                return {"success": True, "message": "Digest sent to Telegram!"}
-            raise HTTPException(
-                status_code=502,
-                detail=f"Telegram API error ({resp.status_code}): {resp.text}",
-            )
+        ok, message = await send_telegram(
+            settings.telegram_bot_token,
+            settings.telegram_user_id,
+            format_digest([o for o in opportunities if not o.is_scam]),
+        )
+        if not ok:
+            raise HTTPException(status_code=502, detail=message)
+        return {"success": True, "message": message}
 
     @app.get("/api/profile")
     async def get_user_profile() -> dict[str, Any]:
