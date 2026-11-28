@@ -204,3 +204,28 @@ async def test_kanban_statuses(client):
         assert "t-grant" in await _ids(client, status="pipeline")
     bad = await client.post("/api/opportunity/t-grant/state", json={"status": "hacked"})
     assert bad.status_code == 422
+
+
+async def test_rescore_endpoint_shares_the_scan_lock(client, monkeypatch):
+    from todaytech.core import pipeline
+
+    async def fake_rescore(**kwargs):
+        return {"rescored": 4, "total": 5}
+
+    monkeypatch.setattr(pipeline, "rescore_listings", fake_rescore)
+    web_app.scan_state["running"] = True
+    assert (await client.post("/api/rescore")).status_code == 409
+    web_app.scan_state["running"] = False
+    assert (await client.post("/api/rescore")).status_code == 200
+    status = (await client.get("/api/scan/status")).json()
+    assert status["running"] is False and status["result"] == {"rescored": 4}
+
+
+async def test_stats_ignore_states_of_deleted_listings(client):
+    from todaytech.core.database import UserStateRow
+
+    async with get_session() as session:
+        session.add(UserStateRow(opportunity_id="deleted-demo-row", status="saved"))
+        await session.commit()
+    await client.post("/api/opportunity/t-grant/state", json={"status": "saved"})
+    assert (await client.get("/api/stats")).json()["saved_count"] == 1

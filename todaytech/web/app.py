@@ -125,15 +125,17 @@ def create_app() -> FastAPI:
         today = date.today()
         async with get_session() as session:
             opps = [o for o in await get_opportunities(session, limit=None) if not o.is_scam]
-            saved = await session.execute(
-                select(UserStateRow).where(UserStateRow.status == "saved")
-            )
-            saved_count = len(saved.scalars().all())
-
-            drafting = await session.execute(
-                select(UserStateRow).where(UserStateRow.status.in_(["drafting", "in_progress"]))
-            )
-            drafting_count = len(drafting.scalars().all())
+            # Only states whose listing still exists (deleted rows can leave states behind).
+            states = (
+                await session.execute(
+                    select(UserStateRow.status).join(
+                        OpportunityRow, OpportunityRow.external_id == UserStateRow.opportunity_id
+                    )
+                )
+            ).scalars()
+            status_list = list(states)
+            saved_count = sum(1 for st in status_list if st == "saved")
+            drafting_count = sum(1 for st in status_list if st in ("drafting", "in_progress"))
 
             last_scan = await get_last_scan(session, finished_only=True)
 
@@ -440,6 +442,35 @@ def create_app() -> FastAPI:
         background_tasks.add_task(_safe_scan)
         return {"message": "Scan started", "status": dict(scan_state)}
 
+    async def _safe_rescore() -> None:
+        from todaytech.core.pipeline import rescore_listings
+
+        try:
+            result = await rescore_listings()
+            scan_state["result"] = {"rescored": result.get("rescored", 0)}
+        except Exception as exc:
+            log.warning("web.rescore_failed", error=str(exc))
+            scan_state["result"] = {"error": str(exc)}
+        finally:
+            scan_state.update(running=False, finished_at=_now_iso(), phase="done")
+
+    @app.post("/api/rescore")
+    async def trigger_rescore(background_tasks: BackgroundTasks) -> dict[str, Any]:
+        """Re-judge stored listings against the current profile (shares the scan lock)."""
+        if scan_state["running"]:
+            raise HTTPException(status_code=409, detail="A scan is already running")
+        scan_state.update(
+            running=True,
+            started_at=_now_iso(),
+            finished_at=None,
+            phase="rescoring",
+            done=0,
+            total=0,
+            result=None,
+        )
+        background_tasks.add_task(_safe_rescore)
+        return {"message": "Re-scoring started", "status": dict(scan_state)}
+
     @app.get("/api/scan/status")
     async def get_scan_status() -> dict[str, Any]:
         return dict(scan_state)
@@ -558,6 +589,8 @@ def create_app() -> FastAPI:
         return {
             "name": profile.name,
             "country": profile.country,
+            "citizenship": profile.citizenship,
+            "causes": profile.causes,
             "level": profile.level,
             "year": profile.year,
             "university": profile.university,
