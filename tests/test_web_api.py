@@ -9,6 +9,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from todaytech.core.database import get_session, init_db, upsert_opportunity
+from todaytech.core.models import UserProfile
 from todaytech.web import app as web_app
 from todaytech.web.app import create_app
 
@@ -47,6 +48,21 @@ def _sample_rows() -> list[dict[str, Any]]:
     ]
 
 
+TEST_PROFILE = UserProfile(
+    country="Ghana",
+    level="undergraduate",
+    opportunity_types=["hackathon", "fellowship", "grant", "ambassador", "scholarship"],
+)
+
+
+@pytest.fixture(autouse=True)
+def test_profile(monkeypatch):
+    """Never read the developer's real profile.yaml in tests."""
+    holder = {"profile": TEST_PROFILE}
+    monkeypatch.setattr(web_app, "_current_profile", lambda: holder["profile"])
+    return holder
+
+
 @pytest.fixture(autouse=True)
 async def setup_test_db(tmp_path):
     await init_db(f"sqlite+aiosqlite:///{(tmp_path / 'test.db').as_posix()}")
@@ -76,7 +92,8 @@ async def _ids(client: AsyncClient, **params: Any) -> list[str]:
 
 async def test_api_stats(client):
     data = (await client.get("/api/stats")).json()
-    assert data["total_opportunities"] == 5  # the expired listing is not counted
+    assert data["total_opportunities"] == 4  # not the expired one, nor the not-eligible one
+    assert data["hidden_by_profile"] == 1
     assert data["closing_soon_count"] == 2
     assert "last_scan" in data and "scan_running" in data
 
@@ -161,12 +178,12 @@ async def test_scan_runs_one_at_a_time(client, monkeypatch):
 async def test_sorting_and_paging(client):
     res = await client.get("/api/opportunities", params={"sort": "deadline", "limit": 2})
     assert [i["id"] for i in res.json()] == ["t-hack", "t-grant"]
-    assert res.headers["x-total-count"] == "5"
+    assert res.headers["x-total-count"] == "4"
     page2 = await client.get(
-        "/api/opportunities", params={"sort": "deadline", "limit": 2, "offset": 2}
+        "/api/opportunities", params={"sort": "deadline", "limit": 2, "offset": 1}
     )
-    assert [i["id"] for i in page2.json()] == ["t-ne", "t-gsoc"]
-    last = await client.get("/api/opportunities", params={"sort": "deadline", "offset": 4})
+    assert [i["id"] for i in page2.json()] == ["t-grant", "t-gsoc"]
+    last = await client.get("/api/opportunities", params={"sort": "deadline", "offset": 3})
     assert [i["id"] for i in last.json()] == ["t-amb"]  # no deadline sorts last
 
 
@@ -181,11 +198,14 @@ async def test_sidebar_filters(client):
 
 async def test_facets_match_the_radar(client):
     data = (await client.get("/api/facets")).json()
-    assert data["total"] == 5
-    assert data["type"]["fellowship"] == 2
-    assert data["mode"] == {"online": 1, "in-person": 1, "unspecified": 3}
+    assert data["total"] == 4
+    assert data["hidden"] == 1 and data["hidden_reasons"] == {"not eligible": 1}
+    assert data["type"]["fellowship"] == 1
+    assert data["mode"] == {"online": 1, "in-person": 1, "unspecified": 2}
     assert data["source"]["Opportunity Desk"] == 1
-    assert data["verdict"]["Not eligible"] == 1
+    assert "Not eligible" not in data["verdict"]
+    everything = (await client.get("/api/facets", params={"show_hidden": "true"})).json()
+    assert everything["total"] == 5 and everything["verdict"]["Not eligible"] == 1
 
 
 async def test_notes_can_be_set_and_cleared(client):
@@ -229,3 +249,31 @@ async def test_stats_ignore_states_of_deleted_listings(client):
         await session.commit()
     await client.post("/api/opportunity/t-grant/state", json={"status": "saved"})
     assert (await client.get("/api/stats")).json()["saved_count"] == 1
+
+
+async def test_radar_shows_only_listings_that_fit_the_profile(client, test_profile):
+    radar = await _ids(client)
+    assert "t-ne" not in radar  # not eligible
+    shown = (await client.get("/api/opportunities", params={"show_hidden": "true"})).json()
+    hidden = {i["id"]: i["hidden_reason"] for i in shown}
+    assert hidden["t-ne"] == "not eligible" and hidden["t-gsoc"] == ""
+
+    # Types you don't follow are hidden too.
+    test_profile["profile"] = TEST_PROFILE.model_copy(update={"opportunity_types": ["hackathon"]})
+    assert await _ids(client) == ["t-hack"]
+    detail = (await client.get("/api/opportunity/t-grant")).json()
+    assert detail["hidden_reason"] == "not a type you follow"
+
+
+async def test_saved_listing_stays_in_pipeline_even_if_hidden(client):
+    await client.post("/api/opportunity/t-ne/state", json={"status": "saved"})
+    assert "t-ne" in await _ids(client, status="pipeline")
+    assert "t-ne" not in await _ids(client)
+
+
+async def test_digest_leaves_out_listings_that_dont_fit(client, test_profile):
+    test_profile["profile"] = TEST_PROFILE.model_copy(update={"opportunity_types": ["hackathon"]})
+    data = (await client.get("/api/digest", params={"timeframe": "week"})).json()
+    assert [i["id"] for i in data["closing_soon"]] == ["t-hack"]
+    assert [i["id"] for i in data["hot_picks"]] == ["t-hack"]
+    assert "Test Open Source Grant" not in data["digest_markdown"]

@@ -31,6 +31,8 @@ from todaytech.core.database import (
     init_db,
     set_user_state,
 )
+from todaytech.core.eligibility import fits_profile, hidden_reason
+from todaytech.core.models import UserProfile
 from todaytech.core.pipeline import run_scan
 
 log = structlog.get_logger()
@@ -124,7 +126,9 @@ def create_app() -> FastAPI:
     async def get_stats() -> dict[str, Any]:
         today = date.today()
         async with get_session() as session:
-            opps = [o for o in await get_opportunities(session, limit=None) if not o.is_scam]
+            all_opps = [o for o in await get_opportunities(session, limit=None) if not o.is_scam]
+            profile = _current_profile()
+            opps = [o for o in all_opps if fits_profile(o, profile)]
             # Only states whose listing still exists (deleted rows can leave states behind).
             states = (
                 await session.execute(
@@ -147,6 +151,7 @@ def create_app() -> FastAPI:
 
         return {
             "total_opportunities": len(opps),
+            "hidden_by_profile": len(all_opps) - len(opps),
             "closing_soon_count": closing_soon_count,
             "saved_count": saved_count,
             "drafting_count": drafting_count,
@@ -168,6 +173,7 @@ def create_app() -> FastAPI:
         mode: str | None = Query(None),  # comma-separated: online, in-person, hybrid, unspecified
         source: str | None = Query(None),  # comma-separated source names
         hide_unverified: bool = Query(False),
+        show_hidden: bool = Query(False),  # include listings that don't fit your profile
         sort: str = Query("match"),  # match, deadline, newest
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
@@ -183,6 +189,8 @@ def create_app() -> FastAPI:
             mode=mode,
             source=source,
             hide_unverified=hide_unverified,
+            profile=_current_profile(),
+            show_hidden=show_hidden,
         )
         opps, user_states = await _load_listings()
         matching = [o for o in opps if filters.matches(o, user_states.get(o.external_id, "radar"))]
@@ -190,16 +198,25 @@ def create_app() -> FastAPI:
         response.headers["X-Total-Count"] = str(len(matching))
         today = date.today()
         return [
-            _listing_json(o, user_states.get(o.external_id, "radar"), today)
+            _listing_json(o, user_states.get(o.external_id, "radar"), today, filters.profile)
             for o in matching[offset : offset + limit]
         ]
 
     @app.get("/api/facets")
-    async def get_facets(status: str = Query("radar")) -> dict[str, Any]:
+    async def get_facets(
+        status: str = Query("radar"), show_hidden: bool = Query(False)
+    ) -> dict[str, Any]:
         """Counts per type, verdict, format and source, for the filter sidebar."""
-        filters = _Filters.parse(status=status)
+        profile = _current_profile()
+        filters = _Filters.parse(status=status, profile=profile, show_hidden=show_hidden)
+        everything = _Filters.parse(status=status, profile=profile, show_hidden=True)
         opps, user_states = await _load_listings()
         visible = [o for o in opps if filters.matches(o, user_states.get(o.external_id, "radar"))]
+        hidden: dict[str, int] = {}
+        for o in opps:
+            reason = hidden_reason(o, profile)
+            if reason and everything.matches(o, user_states.get(o.external_id, "radar")):
+                hidden[reason] = hidden.get(reason, 0) + 1
         counts: dict[str, dict[str, int]] = {"type": {}, "verdict": {}, "mode": {}, "source": {}}
         for o in visible:
             for key, value in (
@@ -209,7 +226,12 @@ def create_app() -> FastAPI:
                 ("source", _source_key(o.source_name)),
             ):
                 counts[key][value] = counts[key].get(value, 0) + 1
-        return {"total": len(visible), **counts}
+        return {
+            "total": len(visible),
+            "hidden": sum(hidden.values()) if status == "radar" else 0,
+            "hidden_reasons": hidden if status == "radar" else {},
+            **counts,
+        }
 
     @app.get("/api/opportunity/{external_id}")
     async def get_opportunity(external_id: str) -> dict[str, Any]:
@@ -253,6 +275,7 @@ def create_app() -> FastAPI:
             "field_required": opp.field_required,
             "source_name": opp.source_name,
             "listing_status": opp.status,
+            "hidden_reason": hidden_reason(opp, _current_profile()),
             "details_extracted": opp.extraction_ok,
             "first_seen": _iso(opp.first_seen),
             "last_seen": _iso(opp.last_seen),
@@ -487,23 +510,21 @@ def create_app() -> FastAPI:
 
         # Active unscammed opportunities
         valid_opps = [o for o in opportunities if not o.is_scam]
+        profile = _current_profile()
+        fitting = [o for o in valid_opps if fits_profile(o, profile)]
 
         # Calculate time window based on timeframe query
         max_days = 3 if timeframe == "day" else (7 if timeframe == "week" else 30)
 
         closing_soon = [
-            o for o in valid_opps if o.deadline and 0 <= (o.deadline - today).days <= max_days
+            o for o in fitting if o.deadline and 0 <= (o.deadline - today).days <= max_days
         ]
         closing_soon.sort(key=lambda o: o.deadline or date.max)
 
         # Top hot picks (ranked by fit score)
-        hot_picks = sorted(
-            (o for o in valid_opps if o.eligibility_verdict != "Not eligible"),
-            key=lambda o: o.fit_score,
-            reverse=True,
-        )[:10]
+        hot_picks = sorted(fitting, key=lambda o: o.fit_score, reverse=True)[:10]
 
-        digest_markdown = format_digest(valid_opps)
+        digest_markdown = format_digest(valid_opps, profile=profile)
 
         def _format_item(o: OpportunityRow) -> dict[str, Any]:
             return {
@@ -551,7 +572,7 @@ def create_app() -> FastAPI:
         ok, message = await send_telegram(
             settings.telegram_bot_token,
             settings.telegram_user_id,
-            format_digest([o for o in opportunities if not o.is_scam]),
+            format_digest([o for o in opportunities if not o.is_scam], profile=_current_profile()),
         )
         if not ok:
             raise HTTPException(status_code=502, detail=message)
@@ -673,6 +694,8 @@ class _Filters:
     sources: set[str]
     hide_unverified: bool
     today: date
+    profile: UserProfile | None = None
+    show_hidden: bool = False
 
     @classmethod
     def parse(
@@ -688,6 +711,8 @@ class _Filters:
         mode: str | None = None,
         source: str | None = None,
         hide_unverified: bool = False,
+        profile: UserProfile | None = None,
+        show_hidden: bool = False,
     ) -> _Filters:
         return cls(
             types=_csv(type),
@@ -701,12 +726,17 @@ class _Filters:
             sources=_csv(source),
             hide_unverified=hide_unverified,
             today=date.today(),
+            profile=profile,
+            show_hidden=show_hidden,
         )
 
     def matches(self, opp: Any, user_status: str) -> bool:
         if opp.is_scam:
             return False
         if not self._status_ok(opp, user_status):
+            return False
+        # The radar shows what fits your profile; the pipeline shows whatever you saved.
+        if self.status == "radar" and not self.show_hidden and not fits_profile(opp, self.profile):
             return False
         if self.types and opp.type.lower() not in self.types:
             return False
@@ -776,8 +806,20 @@ def _sort_listings(opps: list[Any], sort: str) -> None:
         opps.sort(key=lambda o: o.fit_score, reverse=True)
 
 
-def _listing_json(opp: Any, user_status: str, today: date) -> dict[str, Any]:
+def _current_profile() -> UserProfile | None:
+    """The profile as saved now (re-read per request so edits apply without a restart)."""
+    try:
+        return load_profile(get_settings().profile_path)
+    except Exception as exc:  # a half-edited profile.yaml must not break the dashboard
+        log.warning("web.profile_unreadable", error=str(exc))
+        return None
+
+
+def _listing_json(
+    opp: Any, user_status: str, today: date, profile: UserProfile | None = None
+) -> dict[str, Any]:
     return {
+        "hidden_reason": hidden_reason(opp, profile),
         "id": opp.external_id,
         "title": opp.title,
         "type": opp.type,
