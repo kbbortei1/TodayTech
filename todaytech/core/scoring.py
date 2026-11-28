@@ -12,6 +12,7 @@ import structlog
 
 from todaytech.core.llm import LLMClient
 from todaytech.core.models import EligibilityVerdict, Opportunity, ScoringWeights, UserProfile
+from todaytech.core.regions import in_regions
 
 log = structlog.get_logger()
 
@@ -58,7 +59,23 @@ def _score_relevance_heuristic(opp: Opportunity, profile: UserProfile) -> int:
     if profile.field_of_study.lower() in combined:
         score += 10
 
+    # Where you'd like opportunities from (profile "regions"): online ones are reachable
+    # from anywhere; otherwise the listing's location or open-to list must be in a region.
+    if _in_preferred_region(opp, profile):
+        score += 10
+
     return min(score, 100)
+
+
+def _in_preferred_region(opp: Opportunity, profile: UserProfile) -> bool:
+    regions = [r for r in profile.regions if r.strip()]
+    if not regions:
+        return False
+    if "online" in opp.mode.lower() or "virtual" in opp.mode.lower():
+        return True
+    return in_regions(opp.location, regions) or any(
+        in_regions(c, regions) for c in opp.countries_allowed
+    )
 
 
 def _score_benefit(opp: Opportunity) -> int:
