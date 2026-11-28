@@ -66,6 +66,7 @@ async def _daily_digest_job(context: Any) -> None:
     settings: Settings = context.job.data["settings"]
 
     try:
+        from todaytech.core.config import load_profile
         from todaytech.core.database import get_opportunities, get_session
         from todaytech.core.digest import format_digest
         from todaytech.core.pipeline import run_scan
@@ -78,6 +79,7 @@ async def _daily_digest_job(context: Any) -> None:
         digest = format_digest(
             opportunities,
             unhealthy_sources=result.get("unhealthy_sources", []),
+            profile=load_profile(settings.profile_path),
         )
 
         await send_chunks(_bot_sender(context, settings), digest)

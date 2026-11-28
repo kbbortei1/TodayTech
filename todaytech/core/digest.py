@@ -9,6 +9,8 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 from todaytech.core.database import OpportunityRow
+from todaytech.core.eligibility import fits_profile
+from todaytech.core.models import UserProfile
 
 SECTION_LIMIT = 10
 
@@ -19,12 +21,15 @@ def format_digest(
     unhealthy_sources: list[str] | None = None,
     scan_errors: list[str] | None = None,
     section_limit: int = SECTION_LIMIT,
+    profile: UserProfile | None = None,
 ) -> str:
     """Format opportunities into a scannable digest message.
 
     Pass *all* current listings: each section picks its own best items (closing soonest
     first for "Closing soon", best fit for the others) and is capped at ``section_limit``.
     Pre-trimming the input by score used to hide most listings that were about to close.
+    With ``profile``, listings you're not eligible for or of types you don't follow are left
+    out (without it, only "Not eligible" ones are).
     """
     if not opportunities:
         return "📭 No new opportunities found in this scan.\n\nTry broadening your profile or adding more sources."
@@ -35,7 +40,7 @@ def format_digest(
     worth_planning: list[OpportunityRow] = []
 
     for opp in opportunities:
-        if opp.eligibility_verdict == "Not eligible":
+        if not fits_profile(opp, profile):
             continue
         if opp.is_scam:
             continue

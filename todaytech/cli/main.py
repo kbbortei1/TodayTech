@@ -166,7 +166,7 @@ def scan(force: bool, notify: bool) -> None:
     console.print("🔍 [bold]Running scan...[/bold]\n")
 
     async def _run() -> None:
-        from todaytech.core.config import get_settings
+        from todaytech.core.config import get_settings, load_profile
         from todaytech.core.database import get_opportunities, get_session, init_db
         from todaytech.core.digest import format_digest
         from todaytech.core.logging import setup_logging
@@ -193,6 +193,7 @@ def scan(force: bool, notify: bool) -> None:
         digest = format_digest(
             opportunities,
             unhealthy_sources=result.get("unhealthy_sources", []),
+            profile=load_profile(settings.profile_path),
         )
         console.print(digest)
 
@@ -452,7 +453,7 @@ def digest(notify: bool) -> None:
     """Show the latest digest from the database (and optionally send to Telegram)."""
 
     async def _run() -> None:
-        from todaytech.core.config import get_settings
+        from todaytech.core.config import get_settings, load_profile
         from todaytech.core.database import get_opportunities, get_session, init_db
         from todaytech.core.digest import format_digest
         from todaytech.core.logging import setup_logging
@@ -468,7 +469,7 @@ def digest(notify: bool) -> None:
             console.print("📭 No opportunities in database. Run [bold]todaytech scan[/bold] first.")
             return
 
-        digest_text = format_digest(opportunities)
+        digest_text = format_digest(opportunities, profile=load_profile(settings.profile_path))
         console.print(digest_text)
 
         if notify:

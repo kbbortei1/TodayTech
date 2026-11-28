@@ -93,3 +93,15 @@ async def test_send_chunks_falls_back_for_bot_library_errors():
 
     assert await send_chunks(send, "a_b") == 1
     assert calls == ["Markdown", None]
+
+
+def test_profile_leaves_out_types_you_dont_follow():
+    from todaytech.core.models import UserProfile
+
+    grant = _opp(2, score=80, days=4)
+    grant.type = "grant"
+    opps = [_opp(1, score=80, days=4), grant]
+    profile = UserProfile(opportunity_types=["hackathon"])
+    text = format_digest(opps, profile=profile)
+    assert "Listing 1" in text and "Listing 2" not in text
+    assert "Listing 2" in format_digest(opps)  # without a profile only eligibility filters

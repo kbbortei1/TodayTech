@@ -58,6 +58,11 @@ def auth_required(func):
 # ---------------------------------------------------------------------------
 
 
+def _profile(context: ContextTypes.DEFAULT_TYPE):
+    settings: Settings = context.bot_data["settings"]
+    return load_profile(settings.profile_path)
+
+
 async def _send_long(update: Update, text: str) -> None:
     """Reply in Telegram-sized chunks, falling back to plain text if Markdown is rejected."""
     from todaytech.core.notify import send_chunks
@@ -124,6 +129,7 @@ async def cmd_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         digest = format_digest(
             opportunities,
             unhealthy_sources=result.get("unhealthy_sources", []),
+            profile=_profile(context),
         )
         await _send_long(update, digest)
 
@@ -176,6 +182,7 @@ async def cmd_filter(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await update.message.reply_text(f"📭 No {opp_type}s found. Try running `update me` first.")
         return
 
+    # The user asked for this type explicitly, so only eligibility filters here.
     digest = format_digest(opportunities)
     await _send_long(update, digest)
 
